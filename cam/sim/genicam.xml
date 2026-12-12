@@ -1,0 +1,1057 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GenICam description of the gvsim GigE Vision simulator.
+     {{...}} placeholders are substituted by gvsim at start-up.
+     Bootstrap registers follow the GigE Vision 1.2 map; camera features live at 0x30000. -->
+<RegisterDescription
+    ModelName="{{MODEL}}" VendorName="{{VENDOR}}"
+    ToolTip="Simulated GigE Vision area-scan camera"
+    StandardNameSpace="GEV"
+    SchemaMajorVersion="1" SchemaMinorVersion="1" SchemaSubMinorVersion="0"
+    MajorVersion="1" MinorVersion="0" SubMinorVersion="0"
+    ProductGuid="6C0F3E7A-3B1D-4E5A-9A57-5B3C1D2E4F60"
+    VersionGuid="{{VERSION_GUID}}"
+    xmlns="http://www.genicam.org/GenApi/Version_1_1"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.genicam.org/GenApi/Version_1_1 http://www.genicam.org/GenApi/GenApiSchema_Version_1_1.xsd">
+
+  <Category Name="Root" NameSpace="Standard">
+    <pFeature>DeviceControl</pFeature>
+    <pFeature>ImageFormatControl</pFeature>
+    <pFeature>AcquisitionControl</pFeature>
+    <pFeature>AnalogControl</pFeature>
+    <pFeature>TransportLayerControl</pFeature>
+  </Category>
+
+  <!-- ============================ Device control ============================ -->
+  <Category Name="DeviceControl" NameSpace="Standard">
+    <pFeature>DeviceVendorName</pFeature>
+    <pFeature>DeviceModelName</pFeature>
+    <pFeature>DeviceManufacturerInfo</pFeature>
+    <pFeature>DeviceVersion</pFeature>
+    <pFeature>DeviceFirmwareVersion</pFeature>
+    <pFeature>DeviceSerialNumber</pFeature>
+    <pFeature>DeviceID</pFeature>
+    <pFeature>DeviceUserID</pFeature>
+    <pFeature>DeviceScanType</pFeature>
+  </Category>
+
+  <StringReg Name="DeviceVendorName" NameSpace="Standard">
+    <DisplayName>Vendor Name</DisplayName>
+    <Address>0x48</Address>
+    <Length>32</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+  </StringReg>
+  <StringReg Name="DeviceModelName" NameSpace="Standard">
+    <DisplayName>Model Name</DisplayName>
+    <Address>0x68</Address>
+    <Length>32</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+  </StringReg>
+  <StringReg Name="DeviceVersion" NameSpace="Standard">
+    <DisplayName>Device Version</DisplayName>
+    <Address>0x88</Address>
+    <Length>32</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+  </StringReg>
+  <StringReg Name="DeviceFirmwareVersion" NameSpace="Standard">
+    <DisplayName>Firmware Version</DisplayName>
+    <Address>0x88</Address>
+    <Length>32</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+  </StringReg>
+  <StringReg Name="DeviceManufacturerInfo" NameSpace="Standard">
+    <DisplayName>Manufacturer Info</DisplayName>
+    <Address>0xA8</Address>
+    <Length>48</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+  </StringReg>
+  <StringReg Name="DeviceSerialNumber" NameSpace="Standard">
+    <DisplayName>Serial Number</DisplayName>
+    <Address>0xD8</Address>
+    <Length>16</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+  </StringReg>
+  <StringReg Name="DeviceID" NameSpace="Standard">
+    <Visibility>Invisible</Visibility>
+    <Address>0xD8</Address>
+    <Length>16</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+  </StringReg>
+  <StringReg Name="DeviceUserID" NameSpace="Standard">
+    <DisplayName>Device User ID</DisplayName>
+    <Address>0xE8</Address>
+    <Length>16</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+  </StringReg>
+
+  <Enumeration Name="DeviceScanType" NameSpace="Standard">
+    <DisplayName>Device Scan Type</DisplayName>
+    <EnumEntry Name="Areascan" NameSpace="Standard">
+      <Value>0</Value>
+    </EnumEntry>
+    <pValue>DeviceScanTypeReg</pValue>
+  </Enumeration>
+  <IntReg Name="DeviceScanTypeReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x3007C</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <!-- ========================== Image format control ========================= -->
+  <Category Name="ImageFormatControl" NameSpace="Standard">
+    <pFeature>SensorWidth</pFeature>
+    <pFeature>SensorHeight</pFeature>
+    <pFeature>WidthMax</pFeature>
+    <pFeature>HeightMax</pFeature>
+    <pFeature>Width</pFeature>
+    <pFeature>Height</pFeature>
+    <pFeature>OffsetX</pFeature>
+    <pFeature>OffsetY</pFeature>
+    <pFeature>PixelFormat</pFeature>
+    <pFeature>TestPattern</pFeature>
+  </Category>
+
+  <IntReg Name="SensorWidth" NameSpace="Standard">
+    <DisplayName>Sensor Width</DisplayName>
+    <Address>0x30014</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+  <IntReg Name="SensorHeight" NameSpace="Standard">
+    <DisplayName>Sensor Height</DisplayName>
+    <Address>0x30018</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <IntSwissKnife Name="WidthMax" NameSpace="Standard">
+    <DisplayName>Width Max</DisplayName>
+    <pVariable Name="SW">SensorWidth</pVariable>
+    <pVariable Name="OX">OffsetXReg</pVariable>
+    <Formula>SW - OX</Formula>
+  </IntSwissKnife>
+  <IntSwissKnife Name="HeightMax" NameSpace="Standard">
+    <DisplayName>Height Max</DisplayName>
+    <pVariable Name="SH">SensorHeight</pVariable>
+    <pVariable Name="OY">OffsetYReg</pVariable>
+    <Formula>SH - OY</Formula>
+  </IntSwissKnife>
+  <IntSwissKnife Name="OffsetXMax">
+    <Visibility>Invisible</Visibility>
+    <pVariable Name="SW">SensorWidth</pVariable>
+    <pVariable Name="W">WidthReg</pVariable>
+    <Formula>SW - W</Formula>
+  </IntSwissKnife>
+  <IntSwissKnife Name="OffsetYMax">
+    <Visibility>Invisible</Visibility>
+    <pVariable Name="SH">SensorHeight</pVariable>
+    <pVariable Name="H">HeightReg</pVariable>
+    <Formula>SH - H</Formula>
+  </IntSwissKnife>
+
+  <Integer Name="Width" NameSpace="Standard">
+    <DisplayName>Width</DisplayName>
+    <pIsLocked>TLParamsLocked</pIsLocked>
+    <pValue>WidthReg</pValue>
+    <Min>64</Min>
+    <pMax>WidthMax</pMax>
+    <Inc>4</Inc>
+  </Integer>
+  <IntReg Name="WidthReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30000</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Integer Name="Height" NameSpace="Standard">
+    <DisplayName>Height</DisplayName>
+    <pIsLocked>TLParamsLocked</pIsLocked>
+    <pValue>HeightReg</pValue>
+    <Min>64</Min>
+    <pMax>HeightMax</pMax>
+    <Inc>2</Inc>
+  </Integer>
+  <IntReg Name="HeightReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30004</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Integer Name="OffsetX" NameSpace="Standard">
+    <DisplayName>Offset X</DisplayName>
+    <pValue>OffsetXReg</pValue>
+    <Min>0</Min>
+    <pMax>OffsetXMax</pMax>
+    <Inc>4</Inc>
+  </Integer>
+  <IntReg Name="OffsetXReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30008</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Integer Name="OffsetY" NameSpace="Standard">
+    <DisplayName>Offset Y</DisplayName>
+    <pValue>OffsetYReg</pValue>
+    <Min>0</Min>
+    <pMax>OffsetYMax</pMax>
+    <Inc>2</Inc>
+  </Integer>
+  <IntReg Name="OffsetYReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x3000C</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Enumeration Name="PixelFormat" NameSpace="Standard">
+    <DisplayName>Pixel Format</DisplayName>
+    <pIsLocked>TLParamsLocked</pIsLocked>
+    <EnumEntry Name="Mono8" NameSpace="Standard">
+      <Value>0x01080001</Value>
+    </EnumEntry>
+    <EnumEntry Name="Mono16" NameSpace="Standard">
+      <Value>0x01100007</Value>
+    </EnumEntry>
+    <EnumEntry Name="BayerRG8" NameSpace="Standard">
+      <Value>0x01080009</Value>
+    </EnumEntry>
+    <EnumEntry Name="RGB8" NameSpace="Standard">
+      <Value>0x02180014</Value>
+    </EnumEntry>
+    <pValue>PixelFormatReg</pValue>
+  </Enumeration>
+  <IntReg Name="PixelFormatReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30010</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Enumeration Name="TestPattern" NameSpace="Standard">
+    <DisplayName>Test Pattern</DisplayName>
+    <EnumEntry Name="Off" NameSpace="Standard">
+      <ToolTip>Simulated scene (moving ramp, or the configured image source)</ToolTip>
+      <Value>0</Value>
+    </EnumEntry>
+    <EnumEntry Name="GreyDiagonalRampMoving" NameSpace="Standard">
+      <Value>1</Value>
+    </EnumEntry>
+    <EnumEntry Name="ColorBar" NameSpace="Standard">
+      <Value>2</Value>
+    </EnumEntry>
+    <EnumEntry Name="Black" NameSpace="Standard">
+      <Value>3</Value>
+    </EnumEntry>
+    <EnumEntry Name="White" NameSpace="Standard">
+      <Value>4</Value>
+    </EnumEntry>
+    <pValue>TestPatternReg</pValue>
+  </Enumeration>
+  <IntReg Name="TestPatternReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30054</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <!-- =========================== Acquisition control ========================= -->
+  <Category Name="AcquisitionControl" NameSpace="Standard">
+    <pFeature>AcquisitionMode</pFeature>
+    <pFeature>AcquisitionStart</pFeature>
+    <pFeature>AcquisitionStop</pFeature>
+    <pFeature>AcquisitionFrameCount</pFeature>
+    <pFeature>AcquisitionFrameRateEnable</pFeature>
+    <pFeature>AcquisitionFrameRate</pFeature>
+    <pFeature>TriggerSelector</pFeature>
+    <pFeature>TriggerMode</pFeature>
+    <pFeature>TriggerSource</pFeature>
+    <pFeature>TriggerSoftware</pFeature>
+    <pFeature>ExposureAuto</pFeature>
+    <pFeature>ExposureTime</pFeature>
+  </Category>
+
+  <Enumeration Name="AcquisitionMode" NameSpace="Standard">
+    <DisplayName>Acquisition Mode</DisplayName>
+    <EnumEntry Name="Continuous" NameSpace="Standard">
+      <Value>0</Value>
+    </EnumEntry>
+    <EnumEntry Name="SingleFrame" NameSpace="Standard">
+      <Value>1</Value>
+    </EnumEntry>
+    <EnumEntry Name="MultiFrame" NameSpace="Standard">
+      <Value>2</Value>
+    </EnumEntry>
+    <pValue>AcquisitionModeReg</pValue>
+  </Enumeration>
+  <IntReg Name="AcquisitionModeReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30028</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Command Name="AcquisitionStart" NameSpace="Standard">
+    <DisplayName>Acquisition Start</DisplayName>
+    <pValue>AcquisitionStartReg</pValue>
+    <CommandValue>1</CommandValue>
+  </Command>
+  <IntReg Name="AcquisitionStartReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x3002C</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Command Name="AcquisitionStop" NameSpace="Standard">
+    <DisplayName>Acquisition Stop</DisplayName>
+    <pValue>AcquisitionStopReg</pValue>
+    <CommandValue>1</CommandValue>
+  </Command>
+  <IntReg Name="AcquisitionStopReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30030</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Integer Name="AcquisitionFrameCount" NameSpace="Standard">
+    <DisplayName>Acquisition Frame Count</DisplayName>
+    <pValue>AcquisitionFrameCountReg</pValue>
+    <Min>1</Min>
+    <Max>65535</Max>
+    <Inc>1</Inc>
+  </Integer>
+  <IntReg Name="AcquisitionFrameCountReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30058</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Boolean Name="AcquisitionFrameRateEnable" NameSpace="Standard">
+    <DisplayName>Acquisition Frame Rate Enable</DisplayName>
+    <pValue>AcquisitionFrameRateEnableReg</pValue>
+    <OnValue>1</OnValue>
+    <OffValue>0</OffValue>
+  </Boolean>
+  <IntReg Name="AcquisitionFrameRateEnableReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x3005C</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Float Name="AcquisitionFrameRate" NameSpace="Standard">
+    <DisplayName>Acquisition Frame Rate</DisplayName>
+    <pValue>AcquisitionFrameRateReg</pValue>
+    <Min>1.0</Min>
+    <Max>200.0</Max>
+    <Unit>Hz</Unit>
+  </Float>
+  <FloatReg Name="AcquisitionFrameRateReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30034</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Endianess>BigEndian</Endianess>
+  </FloatReg>
+
+  <Enumeration Name="TriggerSelector" NameSpace="Standard">
+    <DisplayName>Trigger Selector</DisplayName>
+    <EnumEntry Name="FrameStart" NameSpace="Standard">
+      <Value>0</Value>
+    </EnumEntry>
+    <pValue>TriggerSelectorReg</pValue>
+    <pSelected>TriggerMode</pSelected>
+    <pSelected>TriggerSource</pSelected>
+    <pSelected>TriggerSoftware</pSelected>
+  </Enumeration>
+  <IntReg Name="TriggerSelectorReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x3004C</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Enumeration Name="TriggerMode" NameSpace="Standard">
+    <DisplayName>Trigger Mode</DisplayName>
+    <EnumEntry Name="Off" NameSpace="Standard">
+      <Value>0</Value>
+    </EnumEntry>
+    <EnumEntry Name="On" NameSpace="Standard">
+      <Value>1</Value>
+    </EnumEntry>
+    <pValue>TriggerModeReg</pValue>
+  </Enumeration>
+  <IntReg Name="TriggerModeReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30040</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Enumeration Name="TriggerSource" NameSpace="Standard">
+    <DisplayName>Trigger Source</DisplayName>
+    <EnumEntry Name="Software" NameSpace="Standard">
+      <Value>0</Value>
+    </EnumEntry>
+    <pValue>TriggerSourceReg</pValue>
+  </Enumeration>
+  <IntReg Name="TriggerSourceReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30044</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Command Name="TriggerSoftware" NameSpace="Standard">
+    <DisplayName>Trigger Software</DisplayName>
+    <pValue>TriggerSoftwareReg</pValue>
+    <CommandValue>1</CommandValue>
+  </Command>
+  <IntReg Name="TriggerSoftwareReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30048</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Enumeration Name="ExposureAuto" NameSpace="Standard">
+    <DisplayName>Exposure Auto</DisplayName>
+    <EnumEntry Name="Off" NameSpace="Standard">
+      <Value>0</Value>
+    </EnumEntry>
+    <pValue>ExposureAutoReg</pValue>
+  </Enumeration>
+  <IntReg Name="ExposureAutoReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30064</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Float Name="ExposureTime" NameSpace="Standard">
+    <DisplayName>Exposure Time</DisplayName>
+    <pValue>ExposureTimeReg</pValue>
+    <Min>10.0</Min>
+    <Max>1000000.0</Max>
+    <Unit>us</Unit>
+  </Float>
+  <FloatReg Name="ExposureTimeReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30038</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Endianess>BigEndian</Endianess>
+  </FloatReg>
+
+  <!-- ============================= Analog control ============================ -->
+  <Category Name="AnalogControl" NameSpace="Standard">
+    <pFeature>GainAuto</pFeature>
+    <pFeature>Gain</pFeature>
+  </Category>
+
+  <Enumeration Name="GainAuto" NameSpace="Standard">
+    <DisplayName>Gain Auto</DisplayName>
+    <EnumEntry Name="Off" NameSpace="Standard">
+      <Value>0</Value>
+    </EnumEntry>
+    <pValue>GainAutoReg</pValue>
+  </Enumeration>
+  <IntReg Name="GainAutoReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30068</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Float Name="Gain" NameSpace="Standard">
+    <DisplayName>Gain</DisplayName>
+    <pValue>GainReg</pValue>
+    <Min>0.0</Min>
+    <Max>24.0</Max>
+    <Unit>dB</Unit>
+  </Float>
+  <FloatReg Name="GainReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x3003C</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Endianess>BigEndian</Endianess>
+  </FloatReg>
+
+  <!-- ========================= Transport layer control ======================= -->
+  <Category Name="TransportLayerControl" NameSpace="Standard">
+    <pFeature>PayloadSize</pFeature>
+    <pFeature>TLParamsLocked</pFeature>
+    <pFeature>GevVersionMajor</pFeature>
+    <pFeature>GevVersionMinor</pFeature>
+    <pFeature>GevDeviceModeIsBigEndian</pFeature>
+    <pFeature>GevMACAddress</pFeature>
+    <pFeature>GevCurrentIPConfigurationLLA</pFeature>
+    <pFeature>GevCurrentIPConfigurationDHCP</pFeature>
+    <pFeature>GevCurrentIPConfigurationPersistentIP</pFeature>
+    <pFeature>GevCurrentIPAddress</pFeature>
+    <pFeature>GevCurrentSubnetMask</pFeature>
+    <pFeature>GevCurrentDefaultGateway</pFeature>
+    <pFeature>GevPersistentIPAddress</pFeature>
+    <pFeature>GevPersistentSubnetMask</pFeature>
+    <pFeature>GevPersistentDefaultGateway</pFeature>
+    <pFeature>GevLinkSpeed</pFeature>
+    <pFeature>GevFirstURL</pFeature>
+    <pFeature>GevSecondURL</pFeature>
+    <pFeature>GevNumberOfInterfaces</pFeature>
+    <pFeature>GevMessageChannelCount</pFeature>
+    <pFeature>GevStreamChannelCount</pFeature>
+    <pFeature>GevHeartbeatTimeout</pFeature>
+    <pFeature>GevGVCPHeartbeatDisable</pFeature>
+    <pFeature>GevTimestampTickFrequency</pFeature>
+    <pFeature>GevTimestampControlLatch</pFeature>
+    <pFeature>GevTimestampControlReset</pFeature>
+    <pFeature>GevTimestampValue</pFeature>
+    <pFeature>GevCCP</pFeature>
+    <pFeature>GevSCPHostPort</pFeature>
+    <pFeature>GevSCPSPacketSize</pFeature>
+    <pFeature>GevSCPSFireTestPacket</pFeature>
+    <pFeature>GevSCPSDoNotFragment</pFeature>
+    <pFeature>GevSCPSBigEndian</pFeature>
+    <pFeature>GevSCPD</pFeature>
+    <pFeature>GevSCDA</pFeature>
+    <pFeature>GevSCSP</pFeature>
+  </Category>
+
+  <IntReg Name="PayloadSize" NameSpace="Standard">
+    <DisplayName>Payload Size</DisplayName>
+    <Address>0x30024</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Integer Name="TLParamsLocked" NameSpace="Standard">
+    <Visibility>Invisible</Visibility>
+    <pValue>TLParamsLockedReg</pValue>
+    <Min>0</Min>
+    <Max>1</Max>
+    <Inc>1</Inc>
+  </Integer>
+  <IntReg Name="TLParamsLockedReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x30050</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <MaskedIntReg Name="GevVersionMajor" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0x0</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <LSB>15</LSB>
+    <MSB>0</MSB>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+  <MaskedIntReg Name="GevVersionMinor" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0x0</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <LSB>31</LSB>
+    <MSB>16</MSB>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+
+  <Boolean Name="GevDeviceModeIsBigEndian" NameSpace="Standard">
+    <Visibility>Guru</Visibility>
+    <pValue>GevDeviceModeIsBigEndianReg</pValue>
+    <OnValue>1</OnValue>
+    <OffValue>0</OffValue>
+  </Boolean>
+  <MaskedIntReg Name="GevDeviceModeIsBigEndianReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x4</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Bit>0</Bit>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+
+  <IntReg Name="GevMACAddress" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0x8</Address>
+    <Length>8</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+    <Representation>MACAddress</Representation>
+  </IntReg>
+
+  <Boolean Name="GevCurrentIPConfigurationLLA" NameSpace="Standard">
+    <Visibility>Beginner</Visibility>
+    <pValue>GevCurrentIPConfigurationLLAReg</pValue>
+    <OnValue>1</OnValue>
+    <OffValue>0</OffValue>
+  </Boolean>
+  <MaskedIntReg Name="GevCurrentIPConfigurationLLAReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x14</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Bit>29</Bit>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+  <Boolean Name="GevCurrentIPConfigurationDHCP" NameSpace="Standard">
+    <Visibility>Beginner</Visibility>
+    <pValue>GevCurrentIPConfigurationDHCPReg</pValue>
+    <OnValue>1</OnValue>
+    <OffValue>0</OffValue>
+  </Boolean>
+  <MaskedIntReg Name="GevCurrentIPConfigurationDHCPReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x14</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Bit>30</Bit>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+  <Boolean Name="GevCurrentIPConfigurationPersistentIP" NameSpace="Standard">
+    <Visibility>Beginner</Visibility>
+    <pValue>GevCurrentIPConfigurationPersistentIPReg</pValue>
+    <OnValue>1</OnValue>
+    <OffValue>0</OffValue>
+  </Boolean>
+  <MaskedIntReg Name="GevCurrentIPConfigurationPersistentIPReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x14</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Bit>31</Bit>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+
+  <IntReg Name="GevCurrentIPAddress" NameSpace="Standard">
+    <Address>0x24</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+    <Representation>IPV4Address</Representation>
+  </IntReg>
+  <IntReg Name="GevCurrentSubnetMask" NameSpace="Standard">
+    <Address>0x34</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+    <Representation>IPV4Address</Representation>
+  </IntReg>
+  <IntReg Name="GevCurrentDefaultGateway" NameSpace="Standard">
+    <Address>0x44</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+    <Representation>IPV4Address</Representation>
+  </IntReg>
+  <IntReg Name="GevPersistentIPAddress" NameSpace="Standard">
+    <Address>0x64C</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+    <Representation>IPV4Address</Representation>
+  </IntReg>
+  <IntReg Name="GevPersistentSubnetMask" NameSpace="Standard">
+    <Address>0x65C</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+    <Representation>IPV4Address</Representation>
+  </IntReg>
+  <IntReg Name="GevPersistentDefaultGateway" NameSpace="Standard">
+    <Address>0x66C</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+    <Representation>IPV4Address</Representation>
+  </IntReg>
+  <IntReg Name="GevLinkSpeed" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0x670</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <StringReg Name="GevFirstURL" NameSpace="Standard">
+    <Visibility>Guru</Visibility>
+    <Address>0x200</Address>
+    <Length>512</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+  </StringReg>
+  <StringReg Name="GevSecondURL" NameSpace="Standard">
+    <Visibility>Guru</Visibility>
+    <Address>0x400</Address>
+    <Length>512</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+  </StringReg>
+
+  <IntReg Name="GevNumberOfInterfaces" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0x600</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+  <IntReg Name="GevMessageChannelCount" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0x900</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+  <IntReg Name="GevStreamChannelCount" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0x904</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Integer Name="GevHeartbeatTimeout" NameSpace="Standard">
+    <Visibility>Guru</Visibility>
+    <pValue>GevHeartbeatTimeoutReg</pValue>
+    <Min>500</Min>
+    <Max>600000</Max>
+    <Inc>1</Inc>
+    <Unit>ms</Unit>
+  </Integer>
+  <IntReg Name="GevHeartbeatTimeoutReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x938</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Boolean Name="GevGVCPHeartbeatDisable" NameSpace="Standard">
+    <Visibility>Guru</Visibility>
+    <pValue>GevGVCPHeartbeatDisableReg</pValue>
+    <OnValue>1</OnValue>
+    <OffValue>0</OffValue>
+  </Boolean>
+  <MaskedIntReg Name="GevGVCPHeartbeatDisableReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x954</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Bit>31</Bit>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+
+  <IntReg Name="GevTimestampTickFrequency" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0x93C</Address>
+    <Length>8</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+  <Command Name="GevTimestampControlLatch" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <pValue>GevTimestampControlReg</pValue>
+    <CommandValue>2</CommandValue>
+  </Command>
+  <Command Name="GevTimestampControlReset" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <pValue>GevTimestampControlReg</pValue>
+    <CommandValue>1</CommandValue>
+  </Command>
+  <IntReg Name="GevTimestampControlReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0x944</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+  <IntReg Name="GevTimestampValue" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0x948</Address>
+    <Length>8</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <Enumeration Name="GevCCP" NameSpace="Standard">
+    <Visibility>Guru</Visibility>
+    <EnumEntry Name="OpenAccess" NameSpace="Standard">
+      <Value>0</Value>
+    </EnumEntry>
+    <EnumEntry Name="ExclusiveAccess" NameSpace="Standard">
+      <Value>1</Value>
+    </EnumEntry>
+    <EnumEntry Name="ControlAccess" NameSpace="Standard">
+      <Value>2</Value>
+    </EnumEntry>
+    <pValue>GevCCPReg</pValue>
+  </Enumeration>
+  <IntReg Name="GevCCPReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0xA00</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+
+  <MaskedIntReg Name="GevSCPHostPort" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0xD00</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <LSB>31</LSB>
+    <MSB>16</MSB>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+
+  <Integer Name="GevSCPSPacketSize" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <pValue>GevSCPSPacketSizeReg</pValue>
+    <Min>576</Min>
+    <Max>9000</Max>
+    <Inc>4</Inc>
+    <Unit>B</Unit>
+  </Integer>
+  <MaskedIntReg Name="GevSCPSPacketSizeReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0xD04</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <LSB>31</LSB>
+    <MSB>16</MSB>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+  <Boolean Name="GevSCPSFireTestPacket" NameSpace="Standard">
+    <Visibility>Guru</Visibility>
+    <pValue>GevSCPSFireTestPacketReg</pValue>
+    <OnValue>1</OnValue>
+    <OffValue>0</OffValue>
+  </Boolean>
+  <MaskedIntReg Name="GevSCPSFireTestPacketReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0xD04</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <Bit>0</Bit>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+  <Boolean Name="GevSCPSDoNotFragment" NameSpace="Standard">
+    <Visibility>Guru</Visibility>
+    <pValue>GevSCPSDoNotFragmentReg</pValue>
+    <OnValue>1</OnValue>
+    <OffValue>0</OffValue>
+  </Boolean>
+  <MaskedIntReg Name="GevSCPSDoNotFragmentReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0xD04</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <Bit>1</Bit>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+  <Boolean Name="GevSCPSBigEndian" NameSpace="Standard">
+    <Visibility>Guru</Visibility>
+    <pValue>GevSCPSBigEndianReg</pValue>
+    <OnValue>1</OnValue>
+    <OffValue>0</OffValue>
+  </Boolean>
+  <MaskedIntReg Name="GevSCPSBigEndianReg">
+    <Visibility>Invisible</Visibility>
+    <Address>0xD04</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <Bit>2</Bit>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+
+  <IntReg Name="GevSCPD" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0xD08</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </IntReg>
+  <IntReg Name="GevSCDA" NameSpace="Standard">
+    <Visibility>Expert</Visibility>
+    <Address>0xD18</Address>
+    <Length>4</Length>
+    <AccessMode>RW</AccessMode>
+    <pPort>Device</pPort>
+    <Cachable>NoCache</Cachable>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+    <Representation>IPV4Address</Representation>
+  </IntReg>
+  <MaskedIntReg Name="GevSCSP" NameSpace="Standard">
+    <Visibility>Guru</Visibility>
+    <Address>0xD1C</Address>
+    <Length>4</Length>
+    <AccessMode>RO</AccessMode>
+    <pPort>Device</pPort>
+    <LSB>31</LSB>
+    <MSB>16</MSB>
+    <Sign>Unsigned</Sign>
+    <Endianess>BigEndian</Endianess>
+  </MaskedIntReg>
+
+  <Port Name="Device" NameSpace="Standard">
+    <ToolTip>Port giving access to the device registers</ToolTip>
+  </Port>
+
+</RegisterDescription>

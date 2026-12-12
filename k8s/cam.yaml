@@ -1,0 +1,68 @@
+# GigE Vision camera simulator pod + Aravis grabber pod on the Windows edge node.
+# camgrab finds the camera by GVCP discovery (broadcast inside the pod network) and sends
+# every newest frame to OVMS through the node's hostPort 8000.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: camsim, labels: { app: camsim } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: camsim } }
+  template:
+    metadata: { labels: { app: camsim } }
+    spec:
+      # No API token volume: EdgeCore cannot refresh an expired token offline, and then the pod
+      # cannot be restarted after a node reboot without the control plane.
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: win11-edge }
+      tolerations:
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute }
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute }
+      containers:
+        - name: camsim
+          image: 192.168.4.51:5005/camsim:v1
+          env:
+            - { name: SIM_SERIAL, value: GVSIM0001 }
+            - { name: SIM_WIDTH, value: "1280" }
+            - { name: SIM_HEIGHT, value: "1024" }
+            - { name: SIM_FPS, value: "0.05" }       # 1 image per 20 s
+            - { name: SIM_PIXEL_FORMAT, value: Mono8 }
+            # numpy/OpenBLAS reserves memory per thread: one thread keeps the commit charge low
+            - { name: OPENBLAS_NUM_THREADS, value: "1" }
+          ports:
+            - { containerPort: 3956, protocol: UDP }
+          resources:
+            requests: { cpu: 200m, memory: 128Mi }
+            limits: { cpu: "1", memory: 768Mi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: camgrab, labels: { app: camgrab } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: camgrab } }
+  template:
+    metadata: { labels: { app: camgrab } }
+    spec:
+      # No API token volume: EdgeCore cannot refresh an expired token offline, and then the pod
+      # cannot be restarted after a node reboot without the control plane.
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: win11-edge }
+      tolerations:
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute }
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute }
+      containers:
+        - name: camgrab
+          image: 192.168.4.51:5005/camgrab:v1
+          env:
+            - name: HOST_IP
+              valueFrom: { fieldRef: { fieldPath: status.hostIP } }
+            - { name: OVMS_URL, value: "http://$(HOST_IP):8000" }
+            - { name: MODELS, value: "mobilenet,yolov5su" }
+            - { name: REPORT, value: "60" }
+            - { name: CAM_IDLE_TIMEOUT, value: "90" }
+            - { name: OPENBLAS_NUM_THREADS, value: "1" }
+          resources:
+            requests: { cpu: 200m, memory: 128Mi }
+            limits: { cpu: "1", memory: 768Mi }

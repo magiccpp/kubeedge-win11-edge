@@ -1,0 +1,40 @@
+# OpenVINO Model Server (native Windows build) on Server Core ltsc2025, process isolation.
+# target device AUTO:GPU,CPU -> uses the iGPU when the container gets one, else CPU.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ovms
+  labels: {app: ovms}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: ovms}
+  strategy: {type: Recreate}      # hostPorts: old pod must go before the new one starts
+  template:
+    metadata:
+      labels: {app: ovms}
+    spec:
+      # No API token volume: EdgeCore cannot refresh an expired token offline, and then the pod
+      # cannot be restarted after a node reboot without the control plane.
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: win11-edge
+      tolerations:
+        - {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute}
+        - {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute}
+      containers:
+        - name: ovms
+          image: 192.168.4.51:5005/ovms:2026.5.1
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: OVMS_TARGET_DEVICE, value: "AUTO:GPU,CPU"}
+          ports:
+            - {name: rest, containerPort: 8000, hostPort: 8000}
+            - {name: grpc, containerPort: 9000, hostPort: 9000}
+          readinessProbe:
+            httpGet: {path: /v2/health/ready, port: 8000}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+            limits: {cpu: "4", memory: 2Gi}

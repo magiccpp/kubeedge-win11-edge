@@ -1,0 +1,19 @@
+# Windows 10 attempt (abandoned) and downloaded binaries
+win/
+# screenshots of the VM console
+vm/shots/
+# superseded or one-off debugging scripts
+vm/edge-install.ps1
+vm/ps/dbg*.ps1
+nuc2/02-registry-images.sh
+nuc2/03-build-shim.sh
+nuc2/05-ovms-image.sh
+nuc2/06-ovms-linux-gpu.sh
+nuc2/edgeapp.yaml
+# secrets and build output
+token.txt
+vm-password
+*.exe
+*.tar
+*.zip
+*.zst
