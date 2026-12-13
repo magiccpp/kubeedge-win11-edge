@@ -325,8 +325,23 @@ The camera only reached 11–14 fps instead of 15: on this hybrid CPU (6 P-cores
 power plan) Windows ran the container processes on the four E-cores at about 60 % of nominal frequency
 while the P-cores stayed mostly idle, and camsim hit its 1-CPU limit. Setting the heterogeneous
 scheduling policy (`SCHEDPOLICY`) to "prefer performant" or "performant only" did not move the load.
-This probably also explains the slow CPU-only inference on this node (891 ms against 188–296 ms in the
-VM); not investigated further. GPU inference is not affected much: OVMS needs 1 CPU core in total.
+
+### Pinning containers to the P-cores
+
+`naiwo/pin-pcores.ps1` finds the cores with the highest efficiency class and sets that affinity mask on
+every process in a container session; children inherit it. `naiwo/pin-task.ps1` runs it every 5 s as the
+scheduled task `lab-pin-pcores`, so restarted and new containers are picked up (verified by deleting
+pods). It is a host-side workaround: containerd 1.7 has no CPU affinity setting for Windows containers.
+
+| One client, same node | E-cores (default) | Pinned to P-cores |
+|---|---|---|
+| CPU-only OVMS (limit 4 CPU), yolov5su p50 | 1 101 ms | 685 ms |
+| CPU-only OVMS, mobilenet p50 | 36 ms (24/s) | 21 ms (46/s) |
+| Camera chain on the iGPU: frame rate | 14.0 fps | 14.9 fps |
+| Camera chain on the iGPU: mobilenet / yolov5su p50 | 47 / 94 ms | 31 / 78 ms |
+| camsim / camgrab CPU | 0.92 / 0.91 cores | 0.63 / 0.70 cores |
+
+CPU-only yolov5su is still slower than in the VM (188–296 ms); the reason is not known.
 
 ## Monitoring and test scripts
 
