@@ -299,6 +299,35 @@ Other things learned on the physical node:
 **Not verified:** NPU (`intel.com/npu`; no node with an NPU, the device class GUID is an assumption),
 and several pods sharing the iGPU at the same time.
 
+### Camera chain on the iGPU, 60 minutes
+
+`k8s/cam-naiwo.yaml`: camsim (15 fps requested) → camgrab → `ovms-gpu` on the Intel UHD, plus a
+two-thread mobilenet client from the Linux host for 50 minutes.
+
+| Metric | Result |
+|---|---|
+| Frames grabbed | 41 211 in 61 min (11.2 fps on average, see below), 21 incomplete (0.05 %), 0 timeouts, 0 reconnects |
+| Inferences through the camera chain | 15 009 per model, 0 errors (mobilenet p50 47 ms / p99 94 ms, yolov5su p50 94 ms / p99 187 ms) |
+| Extra client | 293 697 inferences in 50 min (97.9/s), 0 errors, p50 18 ms, p99 52 ms |
+| Restarts, OVMS error lines | 0, 0 |
+
+| Part | CPU avg / max (of 16 logical CPUs) | RAM min / avg / max | first → last 10 min |
+|---|---|---|---|
+| ovms-gpu | 6.1 % / 8.6 % | 529 / 535 / 557 MB | 534 → 536 MB |
+| camgrab | 5.6 % / 7.0 % | 96 / 113 / 143 MB | 123 → 111 MB |
+| camsim | 4.8 % / 6.6 % | 119 / 125 / 154 MB | 136 → 122 MB |
+| Defender (MsMpEng) | 5.5 % / 7.1 % | 336 MB avg | – |
+| whole node | 33 % / 37 % | 5.0 / 5.2 / 5.3 GB | 5.09 → 5.23 GB |
+| Intel UHD, 3D engine | 45 % / 62 % | OVMS GPU memory 114–120 MB | 115 → 115 MB |
+| NVIDIA RTX 2050 | 0 % | 0 MB | – |
+
+The camera only reached 11–14 fps instead of 15: on this hybrid CPU (6 P-cores + 4 E-cores, Balanced
+power plan) Windows ran the container processes on the four E-cores at about 60 % of nominal frequency
+while the P-cores stayed mostly idle, and camsim hit its 1-CPU limit. Setting the heterogeneous
+scheduling policy (`SCHEDPOLICY`) to "prefer performant" or "performant only" did not move the load.
+This probably also explains the slow CPU-only inference on this node (891 ms against 188–296 ms in the
+VM); not investigated further. GPU inference is not affected much: OVMS needs 1 CPU core in total.
+
 ## Monitoring and test scripts
 
 | Script | Purpose |
@@ -315,7 +344,7 @@ and several pods sharing the iGPU at the same time.
 
 ```
 installer/   install-edge.ps1, uninstall-edge.ps1, edge-config.json
-k8s/         edgeapp, ovms, ovms-accel, cam (camsim + camgrab)
+k8s/         edgeapp, ovms, ovms-accel, ovms-gpu, cam (camsim + camgrab), cam-naiwo
 ovms/        start.ps1 (device selection, GPU/NPU fallback)
 cam/         sim/ (GigE Vision simulator), grab/ (Aravis → OVMS), build and fetch scripts
 gpu-plugin/  device plugin (Go)
