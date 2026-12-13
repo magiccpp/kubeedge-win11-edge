@@ -108,6 +108,15 @@ func listNPUs() []string {
 	return res
 }
 
+// hostGPUDrivers describes the host's display adapters for the container, one entry per adapter:
+// "<class key index>|<name>|<OpenCLDriverName>|<DriverStorePathForComputeRuntime>", joined with ";".
+// A process-isolated container gets the adapters and the host driver store
+// (System32\HostDriverStore), but not the adapters' registry keys. Intel's OpenCL runtime reads
+// its key (by index) and reports no device without it, so the container entrypoint recreates it.
+func hostGPUDrivers() string {
+	return strings.Join(ps(`Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; if ($p.DriverDesc -and $p.OpenCLDriverName) { $_.PSChildName + '|' + $p.DriverDesc + '|' + $p.OpenCLDriverName + '|' + $p.DriverStorePathForComputeRuntime } }`), ";")
+}
+
 type plugin struct {
 	pluginapi.UnimplementedDevicePluginServer
 	resource string
@@ -166,6 +175,9 @@ func (p *plugin) Allocate(_ context.Context, r *pluginapi.AllocateRequest) (*plu
 			"ACCEL_" + strings.ToUpper(p.kind) + "_ALLOCATED": "1",
 			"ACCEL_" + strings.ToUpper(p.kind) + "_NAME":      name,
 		}}
+		if p.kind == "gpu" {
+			car.Envs["ACCEL_GPU_DRIVERS"] = hostGPUDrivers()
+		}
 		for _, c := range p.classes {
 			car.Devices = append(car.Devices, &pluginapi.DeviceSpec{HostPath: "class://" + c})
 		}

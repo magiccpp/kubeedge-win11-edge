@@ -4,6 +4,8 @@
 #   OVMS_TARGET_DEVICE   default device for every model. Default "AUTO:GPU,CPU":
 #                        the iGPU when the container was given one, otherwise CPU.
 #                        Other values: CPU, GPU, NPU, AUTO:NPU,GPU,CPU, HETERO:...
+#   OVMS_GPU_VENDOR     adapter name pattern whose OpenCL driver is registered in the container
+#                        (default "Intel"); needs the device plugin's ACCEL_GPU_DRIVERS.
 #   OVMS_NPU_MODELS      comma list of model names to run on the NPU *if one is visible*
 #                        (they stay on the default device when it is not).
 #   OVMS_NPU_REQUIRED    "1" = fail instead of falling back when the NPU is missing.
@@ -25,19 +27,46 @@ $npuModels = @(); if ($env:OVMS_NPU_MODELS) { $npuModels = $env:OVMS_NPU_MODELS.
 Write-Host "ovms-start: default_device=$default gpu_allocated=$($env:ACCEL_GPU_ALLOCATED) npu_allocated=$($env:ACCEL_NPU_ALLOCATED)"
 Write-Host "ovms-start: video_controllers=[$($gpus -join '; ')] npus=[$($npus -join '; ')]"
 
-# The GPU plugin needs a real adapter (not the Basic Display fallback) and an OpenCL loader.
-# Server Core has no OpenCL.dll: when a GPU class was assigned, the host's driver store is
-# mapped to System32\HostDriverStore, so take the loader from the Intel driver package there.
-# (Driver-store part is code-level only: not testable without a GPU in the node.)
+# The GPU plugin needs a real adapter (not the Basic Display fallback), an OpenCL loader and
+# the vendor's OpenCL driver (ICD). With a GPU device class assigned, the container gets the
+# adapters and the host's driver store (System32\HostDriverStore), but not the adapters'
+# registry keys, and the paths the drivers report still say System32\DriverStore:
+#  * NVIDIA's ICD is found anyway, so without the steps below OpenVINO "GPU" silently runs on
+#    an NVIDIA card if the node has one.
+#  * Intel's OpenCL runtime reads its display class key (same index as on the host) and reports
+#    no device without it. The device plugin passes the host values in ACCEL_GPU_DRIVERS
+#    ("index|name|OpenCLDriverName|DriverStorePathForComputeRuntime;..."): recreate the key with
+#    HostDriverStore paths and register the ICD for the OpenCL loader.
+# OVMS_GPU_VENDOR (default "Intel") selects which adapters are registered this way.
 $realGpus = @($gpus | Where-Object { $_ -and $_ -notmatch 'Basic (Display|Render)' })
+$vendor = if ($env:OVMS_GPU_VENDOR) { $env:OVMS_GPU_VENDOR } else { 'Intel' }
+$icds = @()
+foreach ($e in @("$($env:ACCEL_GPU_DRIVERS)".Split(';') | Where-Object { $_ })) {
+    $idx, $desc, $ocl, $dsp = $e.Split('|')
+    if ($desc -notmatch $vendor -or -not $ocl) { continue }
+    $ocl = $ocl -replace '\\DriverStore\\', '\HostDriverStore\'
+    $dsp = if ($dsp) { $dsp -replace '\\DriverStore\\', '\HostDriverStore\' } else { Split-Path $ocl }
+    if (-not (Test-Path $ocl)) { Write-Host "ovms-start: ${desc}: $ocl not found in the container"; continue }
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\$idx"
+    New-Item $key -Force | Out-Null
+    Set-ItemProperty $key DriverDesc $desc
+    Set-ItemProperty $key OpenCLDriverName $ocl
+    Set-ItemProperty $key DriverStorePathForComputeRuntime $dsp
+    New-Item 'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors' -Force | Out-Null
+    New-ItemProperty 'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors' -Name $ocl -Value 0 -PropertyType DWord -Force | Out-Null
+    $icds += $desc
+    Write-Host "ovms-start: registered OpenCL driver for $desc (class key $idx): $ocl"
+}
+# Server Core has no OpenCL.dll; GPU drivers usually copy one into the container's System32.
+# Otherwise take the loader from the host driver store.
 $opencl = Test-Path C:\Windows\System32\OpenCL.dll
 if (-not $opencl -and $realGpus.Count -gt 0) {
     $dll = Get-ChildItem C:\Windows\System32\HostDriverStore\FileRepository -Recurse -Filter OpenCL.dll -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($dll) { Copy-Item $dll.FullName C:\ovms\OpenCL.dll -Force; $env:PATH = "$($dll.DirectoryName);$env:PATH"; $opencl = $true }
+    if ($dll) { Copy-Item $dll.FullName C:\ovms\OpenCL.dll -Force; $opencl = $true }
 }
 $gpuOk = ($realGpus.Count -gt 0) -and $opencl
 $npuOk = $npus.Count -gt 0
-Write-Host "ovms-start: gpu_usable=$gpuOk (real_adapters=$($realGpus.Count) opencl=$opencl) npu_usable=$npuOk"
+Write-Host "ovms-start: gpu_usable=$gpuOk (real_adapters=$($realGpus.Count) opencl=$opencl registered=[$($icds -join '; ')]) npu_usable=$npuOk"
 
 # Drop devices this container cannot use, so "AUTO:GPU,CPU" becomes "CPU" instead of failing
 # to load the GPU plugin. An explicit single device (GPU / NPU) is never rewritten.

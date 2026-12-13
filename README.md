@@ -7,7 +7,7 @@ everything on the edge running as **process-isolated Windows containers** (Serve
 - **Edge:** Windows 11 (build 26100) with containerd 1.7.36, nerdctl, crictl and EdgeCore v1.23.1
 - **Workloads:** OpenVINO Model Server (native Windows build), a GigE Vision camera simulator,
   an Aravis grabber that sends frames to OVMS, and a small HTTP test app
-- **Extras:** a device plugin that advertises GPU/NPU device classes to Kubernetes (code level, see limits)
+- **GPU:** a device plugin that gives containers the node's GPU; OVMS inference on an Intel iGPU is verified
 
 It documents what had to be done, the problems that are not in any manual, and measured numbers for
 upgrade, offline operation (no control-plane access), stability, CPU and RAM.
@@ -120,7 +120,8 @@ python3 infer_load.py http://<node-ip>:8000 mobilenet,yolov5su --seconds 60 --th
 | `camsim` | Windows Python + `cam/sim/gvsim.py` | GigE Vision simulator, 1280×1024 Mono8, `SIM_FPS` |
 | `camgrab` | Aravis 0.8.33 (MSYS2 build) + `cam/grab/arv_infer.py` | Finds the camera by GVCP discovery, posts every newest frame to OVMS (KServe v2 REST, binary tensors) |
 | `edgeapp` | PowerShell HTTP listener | Used for the upgrade test (`v1` → `v2`) |
-| `ovms-accel` | same as `ovms` | Requests `microsoft.com/directx` and `intel.com/npu` |
+| `ovms-accel` | same as `ovms` | Requests `microsoft.com/directx` and `intel.com/npu`, falls back to CPU |
+| `ovms-gpu` | same as `ovms` | Intel iGPU on a physical node, see below |
 
 ## What you need to know (not in the manuals)
 
@@ -228,14 +229,75 @@ model, 0 errors.
 
 Private memory per container includes the container's own Windows services.
 
-## GPU / NPU: verified at code level only
+## Intel iGPU inference in a process-isolated container (verified)
 
-`gpu-plugin/` is a Kubernetes device plugin for Windows. It advertises `microsoft.com/directx` and
-`intel.com/npu`; on allocation it returns the device class (`class://5B45201D-F2F2-4F3B-85BB-30FF1F953599`
-for DirectX GPUs) that containerd/HCS assigns to the container. Verified: registration with EdgeCore,
-allocation, the class appearing in the container's runtime spec, and OVMS falling back to CPU.
-**Not verified:** inference on a real GPU or NPU (the lab node had neither), the OpenCL loader lookup in
-the host driver store, and the NPU device class GUID, which is an assumption.
+Verified on a physical node: Intel i7-13620H, Intel UHD Graphics (driver 32.0.101.7088) plus an NVIDIA
+RTX 2050, Windows 11 Enterprise LTSC 2024 (26100.9457), same Server Core image as above.
+
+`gpu-plugin/` is a Kubernetes device plugin for Windows. It advertises `microsoft.com/directx`
+(and `intel.com/npu`); on allocation it returns the device class
+`class://5B45201D-F2F2-4F3B-85BB-30FF1F953599`, which containerd/HCS assigns to the container, and
+the host's GPU driver registry values in the environment variable `ACCEL_GPU_DRIVERS`.
+
+```bash
+kubectl apply -f k8s/ovms-gpu.yaml     # limits: microsoft.com/directx: 1, OVMS_TARGET_DEVICE=GPU
+```
+
+What the container gets from the device class, and what it does not:
+
+| | In the container |
+|---|---|
+| Adapters (DXGI), Direct3D 11 and 12 devices on Intel and NVIDIA | work out of the box |
+| Host driver files | mapped read-only to `C:\Windows\System32\HostDriverStore` |
+| `OpenCL.dll` loader in System32 | present (copied in by the GPU drivers) |
+| NVIDIA OpenCL driver | found automatically |
+| Intel OpenCL driver (`igdrcl64.dll`) | **not found**, and when loaded by hand it reports no device (`clIcdGetPlatformIDsKHR` = -6) |
+
+Two consequences that are easy to miss:
+
+1. **On a node with an NVIDIA card, OpenVINO `GPU` silently ran on the NVIDIA GPU** through NVIDIA's OpenCL
+   driver (OVMS logged "Available devices: CPU, GPU", 265 MB of GPU memory on the RTX 2050, yolov5su 600 ms).
+   Nothing in the OVMS log shows which adapter it is; check `GPU Process Memory` per adapter LUID on the
+   host (`naiwo/gpu-usage.ps1`).
+2. **Intel's OpenCL runtime needs its display-class registry key**, which the container does not have:
+   `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\<same index as on the host>`
+   with `OpenCLDriverName` and `DriverStorePathForComputeRuntime` pointing into `HostDriverStore`.
+   A key at another index does not help. The driver is then registered for the loader under
+   `HKLM\SOFTWARE\Khronos\OpenCL\Vendors`.
+
+`ovms/start.ps1` does this at container start from `ACCEL_GPU_DRIVERS` (adapters matching `OVMS_GPU_VENDOR`,
+default `Intel`). After that OVMS logs "Available devices: CPU, GPU.0, GPU.1", `GPU` is the Intel iGPU,
+`igdrcl64.dll` is loaded in `ovms.exe`, and its GPU memory and engine load are on the Intel adapter only.
+No junctions, no extra volumes, Server Core is enough (the full Windows base image is not needed).
+
+| yolov5su 640x640 FP32, one client | p50 | p95 | rate |
+|---|---|---|---|
+| Intel UHD (iGPU), `GPU` | 147 ms | 158 ms | 6.7/s |
+| CPU pod on the same node, limit 4 CPUs | 891 ms | 934 ms | 1.1/s |
+| NVIDIA RTX 2050 through OpenCL (the accidental case) | 596 ms | 621 ms | 1.7/s |
+
+| mobilenetv2 224x224, one client | p50 | rate |
+|---|---|---|
+| Intel UHD (iGPU) | 29 ms | 28.3/s |
+| CPU pod | 39 ms | 24.4/s |
+
+During the yolov5su load `ovms.exe` used about 0.7 CPU cores and 19 % of the Intel adapter's 3D engine;
+working set 556 MB, 114 MB shared GPU memory. The first inference after start is slow (kernels are
+compiled; a mixed load right after start got 1 answer in 50 s), so warm up before measuring.
+
+Other things learned on the physical node:
+
+- **Windows 11 Home has no Containers feature** (no HCS/HNS at all). Pro, Enterprise or IoT Enterprise is needed.
+  `naiwo/` installs the Enterprise LTSC evaluation next to an existing Windows without a USB stick:
+  shrink C:, `dism /Apply-Image` to a new partition, inject the running system's drivers, answer file,
+  `bcdboot`. Make the new entry the default before the first boot (setup reboots once).
+- **Pull images only after the cumulative update is installed and the node rebooted.** Layers unpacked on
+  26100.1742 failed on 26100.9457 with *"The container image contains a layer with an unrecognized
+  format"*; `crictl rmi` timed out, the snapshots had to be removed with `ctr snapshots rm`.
+- The device class assigns **all** DirectX adapters of the node to the container, not one of them.
+
+**Not verified:** NPU (`intel.com/npu`; no node with an NPU, the device class GUID is an assumption),
+and several pods sharing the iGPU at the same time.
 
 ## Monitoring and test scripts
 
@@ -246,6 +308,8 @@ the host driver store, and the NPU device class GUID, which is an assumption.
 | `nuc2/09-offline-test.sh`, `11-offline-reboots.sh` | Offline tests (firewall block, kill, EdgeCore restart, reboots) |
 | `nuc2/infer_load.py` | Stdlib load generator for OVMS |
 | `cam/memprobe.py` | Shows what the simulator commits at each step |
+| `naiwo/gpu-usage.ps1` | On the host: which adapter `ovms.exe` uses (GPU memory and engine load per LUID), loaded OpenCL drivers |
+| `naiwo/cexec.ps1` + `incont-example.ps1` | Run a PowerShell script inside a running container (`crictl exec -EncodedCommand`) |
 
 ## Layout
 
@@ -258,4 +322,5 @@ gpu-plugin/  device plugin (Go)
 app/         edgeapp
 nuc2/        Linux-host scripts: cloud, images, tests
 vm/          unattended Windows 11 VM, vmrun.sh, ps/ (scripts run inside the node)
+naiwo/       physical node: dual-boot LTSC install, GPU usage check, container debugging helpers
 ```

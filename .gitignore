@@ -17,3 +17,5 @@ vm-password
 *.tar
 *.zip
 *.zst
+*.out
+naiwo/edge-config.naiwo.json
