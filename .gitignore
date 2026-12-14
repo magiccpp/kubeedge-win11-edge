@@ -19,3 +19,4 @@ vm-password
 *.zst
 *.out
 naiwo/edge-config.naiwo.json
+__pycache__/
