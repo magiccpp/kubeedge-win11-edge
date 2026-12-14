@@ -53,7 +53,7 @@ spec:
         - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute }
       containers:
         - name: camgrab
-          image: 192.168.4.51:5005/camgrab:v1
+          image: 192.168.4.51:5005/camgrab:v2
           env:
             - name: HOST_IP
               valueFrom: { fieldRef: { fieldPath: status.hostIP } }

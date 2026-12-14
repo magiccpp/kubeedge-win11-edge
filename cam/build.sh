@@ -20,7 +20,7 @@ cp ../ovms/extra-dll/msvcp140*.dll ../ovms/extra-dll/vcruntime140*.dll ../ovms/e
 
 mkdir -p layer/gvsim layer/app layer/aravis/bin
 cp sim/gvsim.py sim/genicam.xml layer/gvsim/
-cp grab/arv_infer.py layer/app/
+cp grab/arv_infer.py usb/usb_probe.py layer/app/
 cp msys/mingw64/bin/*.dll usb/mingw64/bin/*.dll arv/mingw64/bin/*.dll arv/mingw64/bin/arv-tool-0.8.exe arv/mingw64/bin/arv-camera-test-0.8.exe layer/aravis/bin/
 
 tar -C layer -cf camsim-layer.tar py gvsim

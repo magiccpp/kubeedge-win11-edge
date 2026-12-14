@@ -1,6 +1,6 @@
 """Aravis -> OVMS bridge for the edge lab.
 
-Grabs frames from a GigE Vision camera with Aravis (libaravis-0.8 through ctypes, so the
+Grabs frames from a GigE Vision or USB3 Vision camera with Aravis (libaravis-0.8 through ctypes, so the
 same file runs on Windows and Linux), resizes each frame to the model input and sends it to
 an OpenVINO Model Server over the KServe v2 REST API (binary tensors).
 
@@ -8,19 +8,30 @@ Environment:
   OVMS_URL       http://host:8000                     (required)
   MODELS         comma list, default "mobilenet,yolov5su"
   CAM_ADDR       camera IP or Aravis device id; empty = first camera found by discovery
+  CAM_PROTOCOL   any (default), gige or usb3: which cameras discovery may pick
+  CAM_SERIAL     pick the camera with this serial number
+  CAM_PIXEL_FORMAT  set the camera's PixelFormat (e.g. Mono8, BayerRG8, RGB8); default: leave it
+  CAM_USB_MODE   USB3 Vision transfer mode: async (Aravis default) or sync
+  CAM_FAKE       1 = enable Aravis' built-in fake camera (tests the non-GigE code path without hardware)
   CAM_FPS        requested AcquisitionFrameRate (default: leave the camera's value)
-  CAM_PACKET     GVSP packet size, default 1400 (fits a 1500 MTU without negotiation)
-  CAM_SOCKET_BUFFER  UDP receive buffer in bytes, default 16 MiB
+  CAM_PACKET     GigE only: GVSP packet size, default 1400 (fits a 1500 MTU without negotiation)
+  CAM_SOCKET_BUFFER  GigE only: UDP receive buffer in bytes, default 16 MiB
   REPORT         seconds between report lines, default 30
   CAM_IDLE_TIMEOUT  seconds without a frame before the camera is reopened, default 10
                  (set it well above the frame interval for slow cameras)
   MAX_INFER_FPS  cap on inferences per second per model, 0 = as fast as possible (default 0)
 A frame is always the newest one: frames that arrive while an inference runs are counted
 as "skipped", not queued, so memory stays flat when the model is slower than the camera.
+
+USB3 Vision on Windows: Aravis uses libusb, which needs the WinUSB driver on the camera and, in a
+container, the USB hub and host controller device classes besides the camera (see the device plugin,
+resource usb3vision.org/camera). When no USB camera is found, usb_probe.py is run once to show what
+libusb can see.
 """
 import ctypes as C
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -30,7 +41,13 @@ import numpy as np
 
 env = os.environ.get
 ARV_BUFFER_STATUS_SUCCESS = 0
-PIX_MONO8, PIX_RGB8, PIX_BAYER_RG8 = 0x01080001, 0x02180014, 0x01080009
+PIX_RGB8, PIX_BGR8 = 0x02180014, 0x02180015
+# single-channel formats: PFNC id -> (bytes per pixel, right shift to 8 bit). Bayer is used as grey.
+PIX_MONO = {0x01080001: (1, 0), 0x01080008: (1, 0), 0x01080009: (1, 0), 0x0108000A: (1, 0), 0x0108000B: (1, 0),
+            0x01100003: (2, 2), 0x0110000C: (2, 2), 0x0110000D: (2, 2), 0x0110000E: (2, 2), 0x0110000F: (2, 2),
+            0x01100005: (2, 4), 0x01100010: (2, 4), 0x01100011: (2, 4), 0x01100012: (2, 4), 0x01100013: (2, 4),
+            0x01100007: (2, 8)}
+PROTOCOLS = {"gige": "GigEVision", "usb3": "USB3Vision", "fake": "Fake"}
 
 
 def log(msg):
@@ -57,6 +74,16 @@ def load_aravis():
         "arv_update_device_list": (None, []),
         "arv_get_n_devices": (C.c_uint, []),
         "arv_get_device_id": (C.c_char_p, [C.c_uint]),
+        "arv_get_device_protocol": (C.c_char_p, [C.c_uint]),
+        "arv_get_device_serial_nbr": (C.c_char_p, [C.c_uint]),
+        "arv_enable_interface": (None, [C.c_char_p]),
+        "arv_camera_is_gv_device": (C.c_int, [P]),
+        "arv_camera_is_uv_device": (C.c_int, [P]),
+        "arv_camera_uv_set_usb_mode": (None, [P, C.c_int]),
+        "arv_camera_set_pixel_format_from_string": (None, [P, C.c_char_p, E]),
+        "arv_camera_get_pixel_format_as_string": (C.c_char_p, [P, E]),
+        "arv_camera_set_acquisition_mode": (None, [P, C.c_int, E]),
+        "arv_camera_clear_triggers": (None, [P, E]),
         "arv_camera_new": (P, [C.c_char_p, E]),
         "arv_camera_get_vendor_name": (C.c_char_p, [P, E]),
         "arv_camera_get_model_name": (C.c_char_p, [P, E]),
@@ -83,25 +110,67 @@ def load_aravis():
     return a, go, gl
 
 
+class NoCamera(RuntimeError):
+    """Discovery found no matching camera."""
+
+
+def usb_diagnose():
+    """Run usb_probe.py next to this file: shows whether libusb can see and open the camera at all."""
+    probe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "usb_probe.py")
+    if not os.path.exists(probe):
+        return
+    try:
+        out = subprocess.run([sys.executable, probe], capture_output=True, text=True, timeout=60).stdout
+        for line in out.splitlines():
+            log("usb: " + line)
+        log("usb: 0 devices = no hub device class in this container; open=LIBUSB_ERROR_NOT_SUPPORTED on the camera "
+            "= no WinUSB driver on the host (installer/winusb-bind.ps1)")
+    except Exception as e:
+        log(f"usb probe failed: {e}")
+
+
 class Camera:
     """One Aravis camera + stream. Raises RuntimeError when the camera cannot be opened."""
 
     def __init__(self, arv, gobj, glib, addr, n_buffers=8):
         self.arv, self.gobj, self.glib = arv, gobj, glib
         self.cam = self.stream = None
+        want = env("CAM_PROTOCOL", "any").lower()
         if not addr:
             arv.arv_update_device_list()
-            n = arv.arv_get_n_devices()
-            if n == 0:
-                raise RuntimeError("no GigE Vision camera answered discovery")
-            addr = arv.arv_get_device_id(0).decode()
+            found = []
+            for i in range(arv.arv_get_n_devices()):
+                found.append(((arv.arv_get_device_id(i) or b"").decode(), (arv.arv_get_device_protocol(i) or b"").decode(),
+                              (arv.arv_get_device_serial_nbr(i) or b"").decode()))
+            ok = [d for d in found if (want == "any" or d[1] == PROTOCOLS.get(want, want))
+                  and (not env("CAM_SERIAL") or d[2] == env("CAM_SERIAL"))]
+            if not ok:
+                others = ", ".join(f"{d[0]} ({d[1]})" for d in found) or "none"
+                raise NoCamera(f"no {'' if want == 'any' else PROTOCOLS.get(want, want) + ' '}camera found by discovery "
+                               f"(devices seen: {others})")
+            addr = ok[0][0]
         self.addr = addr
         self.cam = self._call(arv.arv_camera_new, addr.encode())
         if not self.cam:
             raise RuntimeError(f"camera {addr} not found")
         self.name = "%s %s" % (self._call(arv.arv_camera_get_vendor_name, self.cam).decode(),
                                self._call(arv.arv_camera_get_model_name, self.cam).decode())
-        self._call(arv.arv_camera_gv_set_packet_size, self.cam, int(env("CAM_PACKET", "1400")))
+        self.gv, self.uv = bool(arv.arv_camera_is_gv_device(self.cam)), bool(arv.arv_camera_is_uv_device(self.cam))
+        self.kind = "GigE Vision" if self.gv else "USB3 Vision" if self.uv else "other"
+        if self.gv:
+            self._call(arv.arv_camera_gv_set_packet_size, self.cam, int(env("CAM_PACKET", "1400")))
+        if self.uv and env("CAM_USB_MODE"):
+            arv.arv_camera_uv_set_usb_mode(self.cam, 0 if env("CAM_USB_MODE").lower() == "sync" else 1)
+        # a real camera may come up in trigger or single-frame mode: make it free-running
+        for what, fn, args in (("trigger off", arv.arv_camera_clear_triggers, ()),
+                               ("continuous acquisition", arv.arv_camera_set_acquisition_mode, (0,))):
+            try:
+                self._call(fn, self.cam, *args)
+            except RuntimeError as e:
+                log(f"note: {what} not set: {e}")
+        if env("CAM_PIXEL_FORMAT"):
+            self._call(arv.arv_camera_set_pixel_format_from_string, self.cam, env("CAM_PIXEL_FORMAT").encode())
+        self.pixel_format = (self._call(arv.arv_camera_get_pixel_format_as_string, self.cam) or b"?").decode()
         if env("CAM_FPS"):
             self._call(arv.arv_camera_set_frame_rate, self.cam, float(env("CAM_FPS")))
         payload = self._call(arv.arv_camera_get_payload, self.cam)
@@ -110,9 +179,10 @@ class Camera:
             raise RuntimeError("could not create the stream")
         # A fixed, large receive buffer: the default (one payload) drops packets when the
         # sender bursts, which shows up as resend requests and incomplete frames.
-        gobj.g_object_set(C.c_void_p(self.stream), b"socket-buffer", C.c_int(1),
-                          b"socket-buffer-size", C.c_int(int(env("CAM_SOCKET_BUFFER", str(16 << 20)))),
-                          C.c_void_p(None))
+        if self.gv:
+            gobj.g_object_set(C.c_void_p(self.stream), b"socket-buffer", C.c_int(1),
+                              b"socket-buffer-size", C.c_int(int(env("CAM_SOCKET_BUFFER", str(16 << 20)))),
+                              C.c_void_p(None))
         for _ in range(n_buffers):
             arv.arv_stream_push_buffer(self.stream, arv.arv_buffer_new(payload, None))
         self._call(arv.arv_camera_start_acquisition, self.cam)
@@ -142,8 +212,15 @@ class Camera:
             raw = np.frombuffer(C.string_at(ptr, size.value), dtype=np.uint8)   # copy out
             if fmt == PIX_RGB8:
                 img = raw[:w * h * 3].reshape(h, w, 3)
-            elif fmt in (PIX_MONO8, PIX_BAYER_RG8):
-                img = np.repeat(raw[:w * h].reshape(h, w, 1), 3, axis=2)
+            elif fmt == PIX_BGR8:
+                img = raw[:w * h * 3].reshape(h, w, 3)[:, :, ::-1]
+            elif fmt in PIX_MONO:
+                nbytes, shift = PIX_MONO[fmt]
+                if nbytes == 1:
+                    grey = raw[:w * h]
+                else:                      # 10/12/16 bit, little endian, unpacked: keep the top 8 bits
+                    grey = (raw[:w * h * 2].view("<u2") >> shift).astype(np.uint8)
+                img = np.repeat(grey.reshape(h, w, 1), 3, axis=2)
             else:
                 raise RuntimeError(f"unsupported pixel format 0x{fmt:08x}")
             return img, True
@@ -215,6 +292,8 @@ def main():
     report = float(env("REPORT", "30"))
     cap = float(env("MAX_INFER_FPS", "0"))
     arv, gobj, glib = load_aravis()
+    if env("CAM_FAKE") == "1":
+        arv.arv_enable_interface(b"Fake")
 
     models = None
     while models is None:
@@ -230,6 +309,7 @@ def main():
     lock = threading.Lock()
 
     idle_limit = float(env("CAM_IDLE_TIMEOUT", "10"))
+    diag = {"done": env("CAM_FAKE") == "1"}
 
     def grab_loop():
         cam = None
@@ -237,7 +317,7 @@ def main():
             try:
                 if cam is None:
                     cam = Camera(arv, gobj, glib, env("CAM_ADDR", ""))
-                    log(f"camera: {cam.name} at {cam.addr}")
+                    log(f"camera: {cam.name} at {cam.addr} ({cam.kind}, {cam.pixel_format})")
                     idle = 0
                 img, got = cam.pop(2.0)
                 if not got:
@@ -254,6 +334,9 @@ def main():
                     st["frames"] += 1
                     latest["img"], latest["seq"] = img, latest["seq"] + 1
             except Exception as e:
+                if isinstance(e, NoCamera) and env("CAM_PROTOCOL", "any").lower() == "usb3" and not diag["done"]:
+                    diag["done"] = True
+                    usb_diagnose()
                 log(f"camera error: {e}; reconnecting in 3 s")
                 st["reconnects"] += 1
                 if cam is not None:

@@ -1,0 +1,47 @@
+# USB3 Vision camera -> Aravis (libusb) -> OVMS, in a process-isolated container on naiwo-edge.
+#
+# libusb needs three device classes in the container: USB device, USB hub, USB host controller.
+# Kubernetes delivers only one device class per Windows container, so:
+#   - the device plugin resource usb3vision.org/camera gives the USB device class (and schedules the
+#     pod onto a node that has a camera),
+#   - a containerd runtime handler with a base OCI spec (installer/usb-runtime.ps1) adds the hub and
+#     host controller classes. On KubeEdge it is selected with the annotation
+#     io.kubernetes.cri.untrusted-workload (EdgeCore does not sync RuntimeClass objects); on plain
+#     Kubernetes use a RuntimeClass with handler runhcs-wcow-process-usb and runtimeClassName instead.
+# Host side, once per camera model: WinUSB driver (installer/winusb-bind.ps1).
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: camgrab-usb, labels: { app: camgrab-usb } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }      # the camera can be opened by one process only
+  selector: { matchLabels: { app: camgrab-usb } }
+  template:
+    metadata:
+      labels: { app: camgrab-usb }
+      annotations: { io.kubernetes.cri.untrusted-workload: "true" }   # = process isolation + USB hub classes
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: naiwo-edge }
+      tolerations:
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute }
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute }
+      containers:
+        - name: camgrab
+          image: 192.168.4.51:5005/camgrab:v2
+          env:
+            - name: HOST_IP
+              valueFrom: { fieldRef: { fieldPath: status.hostIP } }
+            - { name: OVMS_URL, value: "http://$(HOST_IP):8000" }
+            - { name: MODELS, value: "mobilenet,yolov5su" }
+            - { name: CAM_PROTOCOL, value: usb3 }
+            # - { name: CAM_SERIAL, value: "12345678" }        # when several cameras are connected
+            # - { name: CAM_PIXEL_FORMAT, value: Mono8 }
+            # - { name: CAM_FPS, value: "15" }
+            # - { name: CAM_USB_MODE, value: sync }             # if the default async transfers give no frames
+            - { name: REPORT, value: "60" }
+            - { name: CAM_IDLE_TIMEOUT, value: "30" }
+            - { name: OPENBLAS_NUM_THREADS, value: "1" }
+          resources:
+            requests: { cpu: 200m, memory: 128Mi }
+            limits: { cpu: "2", memory: 768Mi, usb3vision.org/camera: 1 }

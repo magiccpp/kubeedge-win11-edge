@@ -343,6 +343,81 @@ pods). It is a host-side workaround: containerd 1.7 has no CPU affinity setting 
 
 CPU-only yolov5su is still slower than in the VM (188–296 ms); the reason is not known.
 
+## USB3 Vision cameras (Aravis / libusb) in a process-isolated container
+
+Status: everything up to the camera itself is verified on `naiwo-edge`; **no USB3 Vision camera has
+been connected yet**, so opening a camera and streaming from it are untested.
+
+### The problem, measured
+
+Aravis talks to USB3 Vision cameras through libusb. libusb finds a device by walking host controller
+→ hub → device and reads every descriptor *through the hub*. `naiwo/usb-ctest.ps1` runs
+`cam/usb/usb_probe.py` in throw-away containers (`ctr run --device class://…`):
+
+| Device classes given to the container | USB devices libusb sees (host has 9) |
+|---|---|
+| none | 0 |
+| USB device (`A5DCBF10-…`) only | 0 |
+| USB hub (`F18A0E88-…`) | 9 |
+| USB device + hub + host controller | 9 |
+
+So the hub class is required, and the device class is needed on top of it to open a device. containerd
+and HCS accept any number of classes. **Kubernetes does not deliver them:** the kubelet merges the
+device specs of a container by `ContainerPath`, and containerd's Windows CRI rejects a non-empty one
+(`unexpected ContainerPath …, must be empty`). Whatever a device plugin returns, exactly one class
+reaches the container. That is where "only one device class per Windows container" comes from.
+
+Ways around it that do **not** work here:
+
+- a unique `ContainerPath` per device spec: rejected by containerd (above);
+- `runtimeClassName`: EdgeCore does not sync RuntimeClass objects (`runtimeclass … not found`);
+- containerd `base_runtime_spec` with the classes: containerd 1.7 adds `linux.cgroupsPath` to a base
+  spec and hcsshim then fails with `MountLCOWLayers cannot be called for process-isolated containers`.
+
+### The solution
+
+1. **Device plugin** (`gpu-plugin/`, resource `usb3vision.org/camera`, 1 slot per camera): finds cameras
+   (USB3 Vision interface, or bound by `winusb-bind.ps1`, or a known vendor id), schedules the pod, and
+   puts the full class list in the container's environment: `ACCEL_USB_DEVICE_CLASSES=<GUID>,…`.
+2. **Shim wrapper** (`device-shim/`, `containerd-shim-devices.exe`): configured as the `runtime_path`
+   of a runtime handler. On `start` it adds the classes from `ACCEL_*_DEVICE_CLASSES` to
+   `windows.devices` in the bundle's `config.json`, then runs the real `containerd-shim-runhcs-v1.exe`.
+   Same idea as nvidia-container-runtime on Linux. Containers without the variable are untouched.
+   `installer/device-runtime.ps1` installs it.
+3. **Handler selection:** the pod annotation `io.kubernetes.cri.untrusted-workload: "true"` (containerd's
+   annotation-selected handler; the one KubeEdge documents for alternative runtimes). Isolation is the
+   same process isolation. On plain Kubernetes a RuntimeClass with handler
+   `runhcs-wcow-process-devices` does the same.
+4. **WinUSB driver on the host** (`installer/winusb-bind.ps1`): libusb can only open WinUSB devices.
+   The script generates an INF for the camera's VID:PID that includes the inbox `winusb.inf`, signs a
+   catalog with a throw-away self-signed certificate and installs it with `pnputil`; `-Remove` undoes
+   it. While bound, the vendor SDK cannot use the camera.
+5. **Grabber** (`cam/grab/arv_infer.py`, image `camgrab:v2`): `CAM_PROTOCOL=usb3`, GigE-only settings
+   skipped for other cameras, trigger off / continuous acquisition, Mono/Bayer 8–16 bit, RGB8, BGR8,
+   `CAM_PIXEL_FORMAT`, `CAM_SERIAL`, `CAM_USB_MODE`. When no USB camera is found it prints what libusb
+   sees.
+
+Verified through Kubernetes (pod `camgrab-usb`, `k8s/cam-usb.yaml`): the container gets all four
+classes and libusb lists all 9 host USB devices; the driver package is accepted by Windows (staged with
+an unused VID:PID, then removed); the non-GigE code path of the grabber runs against Aravis' fake
+camera (25 fps, 0 errors); the GigE chain still works with the new image.
+
+Side effect worth knowing: the classes expose **all** USB devices of the node to that container, and
+the NPU resource (two classes by default, still untested) needs this handler too for its second class.
+
+### When the camera is connected
+
+```powershell
+.\winusb-bind.ps1 -List                              # find VID:PID, "<-- USB3 Vision" marks candidates
+.\winusb-bind.ps1 -VendorId 2676 -ProductId BA02     # example ids
+```
+
+Within a minute the node advertises `usb3vision.org/camera: 1` and the pending `camgrab-usb` pod
+starts. Its log shows `camera: … (USB3 Vision, <format>)` and frame counts, or the libusb view:
+`open=LIBUSB_ERROR_NOT_SUPPORTED` on the camera means WinUSB is not bound. Open points to check then:
+whether a device that appears after the container started is visible without restarting the pod, and
+whether the default asynchronous transfers work (`CAM_USB_MODE=sync` otherwise).
+
 ## Monitoring and test scripts
 
 | Script | Purpose |
@@ -358,11 +433,12 @@ CPU-only yolov5su is still slower than in the VM (188–296 ms); the reason is n
 ## Layout
 
 ```
-installer/   install-edge.ps1, uninstall-edge.ps1, edge-config.json
-k8s/         edgeapp, ovms, ovms-accel, ovms-gpu, cam (camsim + camgrab), cam-naiwo
+installer/   install-edge.ps1, uninstall-edge.ps1, edge-config.json, device-runtime.ps1, winusb-bind.ps1
+k8s/         edgeapp, ovms, ovms-accel, ovms-gpu, cam (camsim + camgrab), cam-naiwo, cam-usb
 ovms/        start.ps1 (device selection, GPU/NPU fallback)
-cam/         sim/ (GigE Vision simulator), grab/ (Aravis → OVMS), build and fetch scripts
-gpu-plugin/  device plugin (Go)
+cam/         sim/ (GigE Vision simulator), grab/ (Aravis → OVMS), usb/ (libusb probe), build and fetch scripts
+gpu-plugin/  device plugin (Go): GPU, NPU, USB3 Vision cameras
+device-shim/ shim wrapper that gives a container several device classes (Go)
 app/         edgeapp
 nuc2/        Linux-host scripts: cloud, images, tests
 vm/          unattended Windows 11 VM, vmrun.sh, ps/ (scripts run inside the node)
