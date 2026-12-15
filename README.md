@@ -123,6 +123,44 @@ python3 infer_load.py http://<node-ip>:8000 mobilenet,yolov5su --seconds 60 --th
 | `ovms-accel` | same as `ovms` | Requests `microsoft.com/directx` and `intel.com/npu`, falls back to CPU |
 | `ovms-gpu` | same as `ovms` | Intel iGPU on a physical node, see below |
 
+## What needs administrator rights
+
+`install-edge.ps1` as a whole requires an elevated session (`#requires -RunAsAdministrator`), and
+almost every step that changes the machine really needs it. The table follows what each step does in
+the code; the steps were not run one by one as a standard user.
+
+| Step in `install-edge.ps1` | What it does | Admin |
+|---|---|---|
+| 1. Read config | Reads `edge-config.json`: cloud server, node name, token, registry, versions, pod subnet | no |
+| 2. Windows feature | Enables `Containers`; needs a reboot the first time (exit code 3010, run the script again) | **yes** |
+| 3. Artifacts | Takes containerd, nerdctl, crictl, CNI and KubeEdge from `payloadDir`, or downloads them when `allowDownload` is true | no (the folder must be writable) |
+| 4. containerd | Unpacks to `C:\Program Files\containerd`, writes the config (process isolation, registries, nat network), sets machine-wide environment variables, registers and starts the service | **yes** |
+| 5. EdgeCore | `keadm join` with the token, writes `C:\etc\kubeedge`, registers the `edgecore` service, sets restart rules | **yes** |
+| 6. Device plugin | Copies the binary and creates a scheduled task that runs as SYSTEM at startup | **yes** |
+| 7. Summary | Prints service state and log locations | no |
+
+**Without admin**
+
+- Preparation: fill in the config file and download all artifacts into `payloadDir` beforehand
+  (offline install; the elevated part then needs no internet access).
+- Everything on the cloud side: get the join token, build and push images, `kubectl apply`, check that
+  the node is `Ready`, read pod logs. After the installation all workloads are managed from there.
+
+**Admin, outside `install-edge.ps1`**
+
+- Windows Update to the required build before installing, and the reboot before images are pulled.
+- Operations on the node itself: restarting the services, reading the EdgeCore and containerd logs,
+  `crictl` / `nerdctl` / `ctr` (containerd listens on a named pipe that only administrators can open).
+- `installer/device-runtime.ps1` (containerd runtime handler for several device classes; restarts
+  containerd and EdgeCore) and `installer/winusb-bind.ps1` (driver package, certificates in the
+  machine's Root and TrustedPublisher stores).
+- The node tuning under `naiwo/`: P-core pinning and monitoring (scheduled tasks as SYSTEM),
+  power settings (`powercfg`).
+- `uninstall-edge.ps1`.
+
+In practice an administrator is needed once per node (installation) and for troubleshooting on the
+node, but not for daily work: containers are started, upgraded and removed through Kubernetes.
+
 ## What you need to know (not in the manuals)
 
 1. **The Windows host must be patched.** On the unpatched 26100.1742 every Server Core container died
