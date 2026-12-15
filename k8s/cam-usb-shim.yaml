@@ -1,0 +1,46 @@
+# USB3 Vision camera with UNMODIFIED libusb: variant B of cam-usb.yaml.
+#
+# libusb needs two device classes in the container: USB device and USB hub. Kubernetes delivers only
+# one per Windows container, so the device-shim runtime handler (installer/device-runtime.ps1) adds
+# the rest from the ACCEL_USB_DEVICE_CLASSES variable the device plugin sets. On KubeEdge the handler
+# is selected with the annotation io.kubernetes.cri.untrusted-workload (EdgeCore does not sync
+# RuntimeClass objects); on plain Kubernetes use a RuntimeClass with handler
+# runhcs-wcow-process-devices and runtimeClassName instead.
+# Host side, once per camera model: WinUSB driver (installer/winusb-bind.ps1).
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: camgrab-usb, labels: { app: camgrab-usb } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }      # the camera can be opened by one process only
+  selector: { matchLabels: { app: camgrab-usb } }
+  template:
+    metadata:
+      labels: { app: camgrab-usb }
+      annotations: { io.kubernetes.cri.untrusted-workload: "true" }   # = device-shim handler
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/hostname: naiwo-edge }
+      tolerations:
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute }
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute }
+      containers:
+        - name: camgrab
+          image: 192.168.4.51:5005/camgrab:v4-stocklibusb
+          env:
+            - name: HOST_IP
+              valueFrom: { fieldRef: { fieldPath: status.hostIP } }
+            - { name: OVMS_URL, value: "http://$(HOST_IP):8000" }
+            - { name: MODELS, value: "mobilenet,yolov5su" }
+            - { name: CAM_PROTOCOL, value: usb3 }
+            # - { name: CAM_SERIAL, value: "12345678" }        # when several cameras are connected
+            # - { name: CAM_PIXEL_FORMAT, value: Mono8 }
+            # - { name: CAM_FPS, value: "15" }
+            # - { name: CAM_USB_MODE, value: sync }             # default is async transfers
+            - { name: REPORT, value: "60" }
+            - { name: CAM_IDLE_TIMEOUT, value: "30" }
+            - { name: CAM_EXIT_AFTER, value: "60" }     # replugged camera needs a new container
+            - { name: OPENBLAS_NUM_THREADS, value: "1" }
+          resources:
+            requests: { cpu: 200m, memory: 128Mi }
+            limits: { cpu: "2", memory: 768Mi, usb3vision.org/camera: 1 }

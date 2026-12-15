@@ -20,8 +20,12 @@ cp ../ovms/extra-dll/msvcp140*.dll ../ovms/extra-dll/vcruntime140*.dll ../ovms/e
 
 mkdir -p layer/gvsim layer/app layer/aravis/bin
 cp sim/gvsim.py sim/genicam.xml layer/gvsim/
-cp grab/arv_infer.py usb/usb_probe.py layer/app/
+cp grab/arv_infer.py usb/usb_probe.py usb/winusb_open.py layer/app/
 cp msys/mingw64/bin/*.dll usb/mingw64/bin/*.dll arv/mingw64/bin/*.dll arv/mingw64/bin/arv-tool-0.8.exe arv/mingw64/bin/arv-camera-test-0.8.exe layer/aravis/bin/
+# libusb with the single-device-class change (libusb-container/build.sh), if it has been built:
+# lets a container that only got the USB device class find a WinUSB camera (no device-shim needed).
+# STOCK_LIBUSB=1 keeps the MSYS2 libusb.
+[ -z "${STOCK_LIBUSB:-}" ] && [ -f ../libusb-container/out/libusb-1.0.dll ] && cp ../libusb-container/out/libusb-1.0.dll layer/aravis/bin/ && echo "using patched libusb"
 
 tar -C layer -cf camsim-layer.tar py gvsim
 tar -C layer -cf camgrab-layer.tar py aravis app

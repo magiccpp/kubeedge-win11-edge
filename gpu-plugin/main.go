@@ -62,7 +62,7 @@ var (
 	npuMatch   = flag.String("npu-match", "AI Boost,NPU,Neural", "comma list; a PnP device whose name contains one of these as a whole word is an NPU")
 	npuClasses = flag.String("npu-classes", "5B45201D-F2F2-4F3B-85BB-30FF1F953599,1024E4C9-47C9-48D3-B4A8-F9DF78523B53", "device interface class GUID(s) for an NPU (untested default). All but the first need the device-shim runtime handler")
 	usbRes     = flag.String("usb-resource", "usb3vision.org/camera", "resource name for USB3 Vision cameras (empty = off)")
-	usbClasses = flag.String("usb-classes", "A5DCBF10-6530-11D2-901F-00C04FB951ED,F18A0E88-C30C-11D0-8815-00A0C906BED8,3ABF6F2D-71C4-462A-8A92-1E6861E6AF27,8E1A0D3C-5B7F-4C62-9A41-3D2F6B7C9E10", "device interface class GUIDs for a USB camera: USB device, hub, host controller, WinUSB interface of winusb-bind.ps1. All but the first need the device-shim runtime handler")
+	usbClasses = flag.String("usb-classes", "A5DCBF10-6530-11D2-901F-00C04FB951ED,F18A0E88-C30C-11D0-8815-00A0C906BED8", "device interface class GUIDs for a USB camera: USB device and hub are what libusb needs (measured with a Basler acA2500-14uc; host controller and the WinUSB GUID of winusb-bind.ps1 are not needed). All but the first need the device-shim runtime handler")
 	usbVendors = flag.String("usb-vendors", "2676,1E10,1AB2,1409,2BA2,2BDF,199E,164C,14FB,2825,20F7", "USB vendor IDs (hex) treated as machine-vision cameras, besides every device with a USB3 Vision interface (class EFh/05h)")
 	usbMatch   = flag.String("usb-match", "", "extra comma list of instance-id fragments that count as a camera (e.g. VID_1234&PID_5678)")
 	usbFake    = flag.Bool("fake-usb", false, "TEST: advertise one USB camera even if none is present (lets a pod start to probe USB visibility)")

@@ -19,13 +19,17 @@ Environment:
   REPORT         seconds between report lines, default 30
   CAM_IDLE_TIMEOUT  seconds without a frame before the camera is reopened, default 10
                  (set it well above the frame interval for slow cameras)
+  CAM_EXIT_AFTER  seconds without a usable camera before the process exits with code 3, default 0 =
+                 never. In a Windows container a device that is (re)connected after the container
+                 started cannot be opened from inside it; exiting lets the kubelet restart the
+                 container, and the new one can.
   MAX_INFER_FPS  cap on inferences per second per model, 0 = as fast as possible (default 0)
 A frame is always the newest one: frames that arrive while an inference runs are counted
 as "skipped", not queued, so memory stays flat when the model is slower than the camera.
 
 USB3 Vision on Windows: Aravis uses libusb, which needs the WinUSB driver on the camera and, in a
-container, the USB hub and host controller device classes besides the camera (see the device plugin,
-resource usb3vision.org/camera). When no USB camera is found, usb_probe.py is run once to show what
+container, either the USB hub device class besides the USB device class or the libusb build of
+libusb-container/ (see the device plugin, resource usb3vision.org/camera). When no USB camera is found, usb_probe.py is run once to show what
 libusb can see.
 """
 import ctypes as C
@@ -309,10 +313,12 @@ def main():
     lock = threading.Lock()
 
     idle_limit = float(env("CAM_IDLE_TIMEOUT", "10"))
+    exit_after = float(env("CAM_EXIT_AFTER", "0"))
     diag = {"done": env("CAM_FAKE") == "1"}
 
     def grab_loop():
         cam = None
+        down_since = None            # start of the current period without frames
         while True:
             try:
                 if cam is None:
@@ -327,6 +333,7 @@ def main():
                         raise RuntimeError(f"no frames for {idle_limit:.0f} s")
                     continue
                 idle = 0
+                down_since = None
                 if img is None:
                     st["bad"] += 1
                     continue
@@ -337,6 +344,11 @@ def main():
                 if isinstance(e, NoCamera) and env("CAM_PROTOCOL", "any").lower() == "usb3" and not diag["done"]:
                     diag["done"] = True
                     usb_diagnose()
+                down_since = down_since or time.time()
+                if exit_after and time.time() - down_since >= exit_after:
+                    log(f"camera error: {e}; no camera for {time.time() - down_since:.0f} s, exiting so the "
+                        "container is restarted (CAM_EXIT_AFTER)")
+                    os._exit(3)
                 log(f"camera error: {e}; reconnecting in 3 s")
                 st["reconnects"] += 1
                 if cam is not None:
