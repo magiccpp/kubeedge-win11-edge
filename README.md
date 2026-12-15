@@ -482,3 +482,8 @@ nuc2/        Linux-host scripts: cloud, images, tests
 vm/          unattended Windows 11 VM, vmrun.sh, ps/ (scripts run inside the node)
 naiwo/       physical node: dual-boot LTSC install, GPU usage check, container debugging helpers
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE). It covers the scripts, manifests and code in this repository, not the
+third-party software they download or build on (Windows, containerd, KubeEdge, OpenVINO Model Server, Aravis, libusb).
