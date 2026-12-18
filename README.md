@@ -481,6 +481,14 @@ found again 6–9 s after each delete; synchronous transfers (`CAM_USB_MODE=sync
 1 minute). The camera's nominal rate is 14 fps; why it delivers 10.5 fps here was not investigated (same
 in both variants).
 
+Long run of variant A (same pod, started 2026-12-15 21:27, read 2026-12-18 14:55): 65 hours,
+2 452 136 frames, 0 incomplete, 0 timeouts, 0 reconnects, 285 647 inferences per model with 0 errors,
+0 container restarts; container memory 163–187 MB without a trend, process handles 292 as after 30
+minutes; no USB or power events in the System log. The libusb change only runs during enumeration:
+`naiwo/usb-stress.ps1` (20 000 enumerations in one context plus 2 000 init/exit cycles, in a container
+with one device class, camera in use by the pod) kept the handle count constant and grew private
+memory by 0.9 MB. Not covered: the same stress with the camera free (the path that opens it).
+
 **A camera that appears after the container started cannot be opened from inside it**, in either
 variant. Tested by disabling the device in PnP, starting the pod, and enabling the device again (a
 physical unplug/replug was not tested): variant B lists the camera but `libusb_open` fails, variant A
