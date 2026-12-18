@@ -489,9 +489,14 @@ minutes; no USB or power events in the System log. The libusb change only runs d
 with one device class, camera in use by the pod) kept the handle count constant and grew private
 memory by 0.9 MB. Not covered: the same stress with the camera free (the path that opens it).
 
-**A camera that appears after the container started cannot be opened from inside it**, in either
-variant. Tested by disabling the device in PnP, starting the pod, and enabling the device again (a
-physical unplug/replug was not tested): variant B lists the camera but `libusb_open` fails, variant A
+**Physical unplug and replug (variant A, 2026-12-18, after 66 hours of streaming): recovers in the same
+container.** Cable out about 15:39:13, `no frames for 30 s` at 15:39:43, ten reconnect attempts, cable
+back in, `camera: Basler acA2500-14uc …` at 15:40:24 and 10.4 fps in the next report. About 70 s
+without frames, 1 incomplete frame, 0 container restarts, same process. Tested once.
+
+**A camera that was not there when the container started could not be opened from inside it**, in
+either variant. Tested by disabling the device in PnP, starting the pod, and enabling the device again
+(different from the replug above, where the container had the camera at start): variant B lists the camera but `libusb_open` fails, variant A
 does not list it, and a plain WinUSB `CreateFile` on the device path returns error 2. A new container
 sees it. The grabber therefore exits after `CAM_EXIT_AFTER` seconds without a camera (60 in the
 manifests) and the kubelet restarts the container: measured, camera found 5 s after the exit. After
