@@ -20,3 +20,6 @@ vm-password
 *.out
 naiwo/edge-config.naiwo.json
 __pycache__/
+
+# local build output and test material (binaries, certificates)
+.build/

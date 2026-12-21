@@ -59,6 +59,19 @@ if (Get-Service edgecore -ErrorAction SilentlyContinue) {
 }
 Get-Process edgecore -ErrorAction SilentlyContinue | Stop-Process -Force
 
+Step 'TPM node identity (SPIRE agent, helper, reload task)'
+Unregister-ScheduledTask -TaskName edgecore-cert-reload -Confirm:$false -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName spiffe-helper -Confirm:$false -ErrorAction SilentlyContinue
+Get-Process spiffe-helper -ErrorAction SilentlyContinue | Stop-Process -Force
+if (Get-Service spire-agent -ErrorAction SilentlyContinue) {
+    Stop-Service spire-agent -Force -ErrorAction SilentlyContinue
+    sc.exe delete spire-agent | Out-Null
+    Start-Sleep 2
+    'service removed (the DevID key stays in the staging directory; it is only usable in this TPM)'
+}
+Remove-Tree 'C:\Program Files\spire'
+Remove-Tree 'C:\var\log\spire'
+
 Step 'pods, containers, images'
 if ((Get-Service containerd -ErrorAction SilentlyContinue) -and (Get-Service containerd).Status -eq 'Running' -and (Test-Path "$cd\crictl.exe")) {
     $pods = @(cmd /c "`"$cd\crictl.exe`" pods -q 2>nul")

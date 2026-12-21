@@ -177,9 +177,41 @@ if (-not (Get-Service edgecore -ErrorAction SilentlyContinue)) {
     # restart on failure, and after containerd
     Native sc.exe @('failure', 'edgecore', 'reset=', '3600', 'actions=', 'restart/10000/restart/10000/restart/60000') | Out-Null
     Native sc.exe @('config', 'edgecore', 'depend=', 'containerd') | Out-Null
-    Restart-Service edgecore
+    # not Restart-Service: its start comes before the old process has let go, that start dies and
+    # Windows only restarts the service 10 s later
+    Stop-Service edgecore -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 60 -and (Get-Process edgecore -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+    Start-Sleep 3
+    Start-Service edgecore
     Start-Sleep 15
 } else { 'service already present, skipped' }
+
+# ---------------------------------------------------------------- key material
+# keadm leaves the node key and the configuration (join token) readable by every local user
+Step 'access rights: C:\etc\kubeedge\certs and config for SYSTEM and Administrators only'
+foreach ($d in 'C:\etc\kubeedge\certs', 'C:\etc\kubeedge\config') {
+    if (Test-Path $d) {
+        icacls $d /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'BUILTIN\Administrators:(OI)(CI)F' /Q | Out-Null
+        icacls "$d\*" /reset /T /Q | Out-Null
+    }
+}
+
+# ---------------------------------------------------------------- TPM node identity (SPIRE), optional
+if ($cfg.spire.enabled) {
+    Step 'TPM node identity (SPIRE)'
+    $src = if ($cfg.spire.source) { $cfg.spire.source } else { Join-Path $payload 'spire' }
+    if (-not (Test-Path "$src\devid\devid.crt.pem")) {
+        Write-Warning "no DevID certificate in $src\devid: provision this machine first (README, 'TPM node identity'), then run this script again"
+    } else {
+        $sp = @{ ServerAddress = $(if ($cfg.spire.serverAddress) { $cfg.spire.serverAddress } else { $cfg.cloud.server }); Source = $src; Helper = $true }
+        if ($cfg.spire.serverPort)  { $sp.ServerPort = $cfg.spire.serverPort }
+        if ($cfg.spire.trustDomain) { $sp.TrustDomain = $cfg.spire.trustDomain }
+        & (Join-Path $PSScriptRoot 'spire-agent.ps1') @sp | Select-Object -Last 8
+        for ($i = 0; $i -lt 12 -and -not (Test-Path 'C:\etc\kubeedge\spire\server.key'); $i++) { Start-Sleep 5 }
+        if (Test-Path 'C:\etc\kubeedge\spire\server.key') { & (Join-Path $PSScriptRoot 'edgecore-spire.ps1') -Enable }
+        else { Write-Warning "no certificate from SPIRE yet (is the node registered? nuc2/spire-node.sh $($cfg.node.name)); EdgeCore keeps its token-issued certificate. Run edgecore-spire.ps1 -Enable when C:\etc\kubeedge\spire\server.crt exists." }
+    }
+}
 
 # ---------------------------------------------------------------- device plugin (GPU / NPU)
 if ($cfg.devicePlugin.enabled) {

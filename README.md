@@ -8,6 +8,7 @@ everything on the edge running as **process-isolated Windows containers** (Serve
 - **Workloads:** OpenVINO Model Server (native Windows build), a GigE Vision camera simulator,
   an Aravis grabber that sends frames to OVMS, and a small HTTP test app
 - **GPU:** a device plugin that gives containers the node's GPU; OVMS inference on an Intel iGPU is verified
+- **Identity (optional):** the node certificate comes from SPIRE after TPM 2.0 attestation instead of a shared join token
 
 It documents what had to be done, the problems that are not in any manual, and measured numbers for
 upgrade, offline operation (no control-plane access), stability, CPU and RAM.
@@ -154,6 +155,10 @@ the code; the steps were not run one by one as a standard user.
 - `installer/device-runtime.ps1` (only for USB variant B: containerd runtime handler for several device
   classes; restarts containerd and EdgeCore) and `installer/winusb-bind.ps1` (driver package, certificates in the
   machine's Root and TrustedPublisher stores).
+- TPM node identity: `devid.exe` (the TPM is only open to administrators), `installer/spire-agent.ps1`
+  (service, task as SYSTEM, files in `C:\Program Files\spire`) and `installer/edgecore-spire.ps1`
+  (EdgeCore configuration, restart, reload task). On the cloud side no root is needed: the SPIRE
+  server is a container, but its operator reads the KubeEdge CA key.
 - The node tuning under `naiwo/`: P-core pinning and monitoring (scheduled tasks as SYSTEM),
   power settings (`powercfg`).
 - `uninstall-edge.ps1`.
@@ -530,6 +535,144 @@ starts. Its log shows `camera: Basler acA2500-14uc at … (USB3 Vision, BayerGB8
 the libusb view when no camera is found. `naiwo/usbstate.ps1` shows what the running container really
 got (handler, devices in the spec, last shim and plugin activity).
 
+## TPM node identity with SPIRE (verified on the physical node)
+
+**The problem.** A KubeEdge node proves who it is with a certificate and a key in two files. It gets
+them by showing a join token that every node shares, the certificate is valid for a year, and `keadm`
+leaves the key readable by every local user (`BUILTIN\Users`). Whoever copies `C:\etc\kubeedge` is that
+node for a year, and KubeEdge has no revocation. EdgeCore v1.23.1 has no TPM or PKCS#11 support: it
+loads the key with `tls.LoadX509KeyPair` in three places.
+
+**The solution, without patching KubeEdge.** [SPIRE](https://spiffe.io) issues the node certificate,
+and only to a machine that proves, with its TPM 2.0, that it is the machine it claims to be. EdgeCore
+keeps reading two files; they now hold a certificate that lives for 24 hours and can only be renewed
+through the TPM.
+
+```
+ Linux host                                        Windows edge node
+ ┌─────────────────────────────────────┐          ┌──────────────────────────────────────────────┐
+ │ KubeEdge CA (secret casecret)       │          │ TPM 2.0: EK (maker's certificate),           │
+ │   └─signs─► SPIRE server CA (30 d)  │          │          DevID key (cannot leave the TPM)    │
+ │ SPIRE server :18081                 │ ◄──────► │ spire-agent (service)  node attestation      │
+ │   tpm_devid: DevID CA + maker's CAs │ tpm_devid│   └─► spiffe-helper (task, SYSTEM)           │
+ │   kubeedge-subject plugin (CN)      │          │         writes C:\etc\kubeedge\spire\        │
+ │ CloudHub :10000/:10004  ◄───────────┼──────────┤ EdgeCore   server.crt + server.key (24 h)    │
+ │   trusts the KubeEdge CA, unchanged │   mTLS   │ edgecore-cert-reload (task, every 5 min)     │
+ └─────────────────────────────────────┘          └──────────────────────────────────────────────┘
+```
+
+SPIRE was chosen over Keylime: Keylime's agent is Linux-only (IMA, Linux tools) and it monitors boot
+and runtime integrity; it does not hand out the certificate EdgeCore needs.
+
+### What had to be solved
+
+| Finding | Consequence |
+|---|---|
+| CloudHub accepts any client certificate that chains to the KubeEdge CA, and that CA has no path-length limit | The SPIRE server's CA is signed by the KubeEdge CA (`UpstreamAuthority "disk"`). CloudCore is not touched. EdgeCore sends the chain (leaf + SPIRE CA) from `server.crt`. |
+| EdgeCore refuses a certificate whose CN is not `system:node:<node name>`; then it falls back to the token and panics when there is none | SPIRE's default subject is `O=SPIRE`. A small CredentialComposer plugin (`spire/kubeedge-subject`) sets `O=system:nodes, CN=system:node:<name>` for SPIFFE IDs `/kubeedge/node/<name>`. |
+| EdgeCore would rotate the certificate itself (`rotateCertificates: true`) | Switched off; the token is removed from `edgecore.yaml`. |
+| EdgeCore's main channel reads the files at every reconnect, but the stream tunnel (`kubectl logs`/`exec`) loads the certificate once at start. Measured: after the start-up certificate expired and the tunnel connection dropped, it kept failing with `tls: expired certificate`, while the main channel reconnected by itself | A task restarts the `edgecore` service when the certificate file is newer than the process (containers keep running). The lifetime must be well above 10 minutes, twice the 5-minute check. |
+| `Restart-Service edgecore` starts the new process before the old one has let go: that start dies, and Windows restarts the service 10–60 s later | The scripts stop, wait for the process to exit, then start: one clean start. |
+| SPIRE has no DevID provisioning tool, and the existing one (HPE) is for Linux | `spire/devid`: one Go program for both sides, through Windows TBS on the node. |
+| The EK certificate of Intel PTT has no download link for its issuer | The issuer chain is in the registry (`naiwo/ek-chain.ps1`); the upper CAs and the root come from Intel (`tsci.intel.com`). `spire-server.sh` only trusts certificates that verify up to the Intel OnDie root. |
+| spiffe-helper is published for Linux only | Cross-compiled (`spire/helper/build.sh`); daemon mode works on Windows, its reload signal does not (hence the task above). |
+
+### Setup
+
+Cloud side, once (`nuc2/`, `spire/`):
+
+```bash
+bash spire/devid/build.sh              # devid (Linux) + devid.exe, in a Go container
+bash spire/kubeedge-subject/build.sh   # the subject plugin
+bash spire/helper/build.sh             # spiffe-helper.exe
+# first: naiwo/ek-chain.ps1 on the node, its endorsement-ca.pem (issuer chain of the EK) into spire/work/
+bash spire-server.sh                   # DevID CA, endorsement CAs, SPIRE server container on :18081
+```
+
+Per machine, once, as administrator on the node and as the CA operator on the Linux host. The
+inventory line binds the TPM (hash of its EK public key, printed by `devid.exe probe`) to a node name:
+
+```
+node>  devid.exe probe                                   # TPM usable? prints the EK hash
+ca>    echo "<EK hash> naiwo-edge" >> inventory.txt
+node>  devid.exe request  -dir C:\ke\spire\devid         # DevID key + attestation key in the TPM -> request.json
+ca>    devid challenge -dir enroll/naiwo-edge -inventory inventory.txt -endorsement-ca run/conf/endorsement-ca.pem
+node>  devid.exe activate -dir C:\ke\spire\devid         # only this TPM can solve challenge.json -> response.json
+ca>    devid issue    -dir enroll/naiwo-edge -ca ca      # devid.crt.pem, CN = node name, 2 years
+ca>    bash spire-node.sh naiwo-edge                     # who may get CN=system:node:naiwo-edge
+```
+
+`challenge` checks that the EK certificate chains to the manufacturer, that the EK is in the
+inventory, and that the DevID key was created in a TPM, cannot be exported and was certified by the
+attestation key; `issue` checks that the secret was decrypted, which only the TPM holding that EK can do.
+
+On the node (the join with the token happens first, as before; `edge-config.json` → `spire.enabled`
+does the next two steps from `install-edge.ps1`):
+
+```powershell
+.\spire-agent.ps1 -ServerAddress 192.168.4.51 -Helper    # agent service + helper task, files for SYSTEM/Administrators only
+.\edgecore-spire.ps1 -Enable                             # EdgeCore uses C:\etc\kubeedge\spire, no token, reload task
+.\edgecore-spire.ps1 -Disable                            # back to the saved configuration
+```
+
+The registration entry lets one process fetch the node certificate: the one running as
+`NT AUTHORITY\SYSTEM` from `C:\Program Files\spire\bin\spiffe-helper.exe`, on the machine whose DevID
+certificate carries that node name.
+
+### Results on naiwo-edge (Intel PTT firmware TPM 2.0, Windows 11 LTSC), 2026-12-22
+
+| Check | Result |
+|---|---|
+| TPM through Windows TBS (`devid.exe probe`) | Storage root key, EK from the standard RSA template, EK certificate in NV, endorsement policy session: all ok, with empty hierarchy passwords |
+| EK certificate chain | `CSME ADL PTT 01SVN` ← Kernel CA ← ROM CA ← ODCA issuing CA ← ODCA intermediate ← Intel OnDie root: `openssl verify` ok |
+| DevID provisioning | Certificate issued. The CA refused each of: EK not in the inventory, EK chain without the Intel CAs, another key in place of the DevID key, a wrong challenge response |
+| Node attestation | Agent `spiffe://kubeedge.lab/spire/agent/tpm_devid/4e4e13eb…`, about 6 s |
+| The same DevID files on another machine's TPM | Refused: `tpm2.Load failed … integrity check failed`; no agent created |
+| Node certificate | `O=system:nodes, CN=system:node:naiwo-edge`, SAN `spiffe://kubeedge.lab/kubeedge/node/naiwo-edge`, issued by `SPIRE kubeedge.lab` ← `KubeEdge` |
+| CloudHub ports 10000 and 10004 (`spire/tlscheck`) | SPIRE certificate accepted; self-signed certificate with the same name refused |
+| EdgeCore on the SPIRE certificate | Node `Ready`; no token in `edgecore.yaml`; key files readable by SYSTEM and Administrators only |
+| Certificate and key copied to another machine | Accepted by CloudHub while valid; refused 15 s after expiry (`tls: expired certificate`) |
+| Renewal, 15-minute lifetime, 36 minutes, sampled once a minute | `Ready` 40 of 40; `kubectl logs` 39 of 40 (the miss fell inside a restart); 5 renewals, each followed by one clean EdgeCore restart; the other containers: 0 restarts |
+| The same without the reload task (5-minute lifetime) | Main channel: reconnected by itself with the renewed file. Stream tunnel: failed with `tls: expired certificate` until EdgeCore was restarted |
+| Cut off from the cloud host for 21 minutes; node certificate (15 min) and agent identity (10 min) both expired | After the reconnect: agent attested again through the TPM after 34 s, new node certificate after 77 s, node `Ready` after 2 min 12 s, `kubectl logs` after 5 min. Nothing was done by hand after the reconnect |
+| Reboot of the node | Agent attested 7 s after EdgeCore started, node `Ready`, pods back; one EdgeCore restart by the reload task 4.5 min later (the certificate written at boot is newer than the process) |
+
+The 21-minute test first showed a fault, now fixed in `spire-agent.ps1`: the agent ends itself when its
+identity has expired and the server cannot be reached, and Windows leaves a service that stops with
+an error stopped unless the failure flag is set. The flag was set during that outage and the agent
+started once by hand while still cut off; Windows then restarted it four times until the server
+answered. A complete run with the flag set from the start was not repeated.
+
+Not tested: a renewal at the real 24-hour lifetime (only 5 and 15 minutes were run), the rotation of
+the SPIRE server's own CA (30 days), a SPIRE server outage, a second node, a TPM reset or firmware
+update, `install-edge.ps1` with `spire.enabled` on a fresh machine and the SPIRE part of
+`uninstall-edge.ps1` (both only syntax-checked; the two scripts they call were run several times).
+
+### Limits
+
+- **The TLS key is still a file.** It is readable by SYSTEM and Administrators only and is worthless
+  after 24 hours, but an administrator on the node can use it during that time. Keeping it in the TPM
+  needs a change in EdgeCore (a `crypto.Signer` in three places).
+- **The first join still uses the token.** `keadm join` needs it to write the configuration and start
+  EdgeCore; the switch to SPIRE comes after. A first start without any token was not built.
+- **The old certificate stays valid** at CloudHub until it expires (here 2027-12-13); KubeEdge cannot
+  revoke it. `edgecore-spire.ps1 -Enable` keeps it for `-Disable`. Delete
+  `C:\etc\kubeedge\certs\server.key` when the node runs well on SPIRE; after that, going back needs a
+  new join token.
+- **The KubeEdge CA key is read by the SPIRE server** (`spire/run/conf/secret`, mode 600). Anyone with
+  that key can make node certificates, with or without SPIRE; that was already true of the secret.
+- **One EdgeCore restart per renewal** (twice a day at 24 h). Containers keep running; the node
+  stays `Ready` in the measurements above. A longer lifetime means fewer restarts and a longer life for a stolen key.
+- **Identity, not integrity.** Secure Boot is off on this node and nothing is measured: the TPM proves
+  which machine it is, not what it runs. The node attestor has no PCR check.
+- **Firmware TPM.** A firmware update or a reset of the TPM in the BIOS can change the storage root:
+  then the DevID key no longer loads and the machine has to be provisioned again. Not tested.
+- SPIRE's `tpm_devid` supports RSA keys only, the owner and endorsement hierarchies here have no
+  password, and the DevID key has no password either: a local administrator can use it through the
+  TPM (but not copy it).
+- SPIRE server: one container with SQLite and its keys on disk, no backup, no high availability. If
+  it is down longer than a certificate lifetime, nodes stay in the state described above until it returns.
+
 ## Monitoring and test scripts
 
 | Script | Purpose |
@@ -541,15 +684,24 @@ got (handler, devices in the spec, last shim and plugin activity).
 | `cam/memprobe.py` | Shows what the simulator commits at each step |
 | `naiwo/gpu-usage.ps1` | On the host: which adapter `ovms.exe` uses (GPU memory and engine load per LUID), loaded OpenCL drivers |
 | `naiwo/cexec.ps1` + `incont-example.ps1` | Run a PowerShell script inside a running container (`crictl exec -EncodedCommand`) |
+| `nuc2/spire-server.sh`, `spire-node.sh` | SPIRE server container (also `cli …`), node registration, certificate lifetime, removal |
+| `nuc2/spire-check.sh`, `spire-soak.sh`, `spire-watch.sh` | Node `Ready` and stream tunnel as the cloud sees them: once, every minute, or until a given time |
+| `nuc2/spire-neg-othertpm.sh` | Negative test: attestation with copied DevID files on the Linux host's own TPM |
+| `naiwo/svid-state.ps1`, `agent-tail.ps1`, `ec-events.ps1` | Node certificate and renewals; SPIRE agent state and recovery settings; EdgeCore starts and service events |
+| `naiwo/fw-block.ps1` | Cuts the node off from chosen ports of the cloud host for a while |
+| `naiwo/ekcert.ps1`, `ek-chain.ps1`, `acl-check.ps1` | EK certificate and its issuer chain from the TPM; who may read the key files |
 
 ## Layout
 
 ```
-installer/   install-edge.ps1, uninstall-edge.ps1, edge-config.json, device-runtime.ps1, winusb-bind.ps1
+installer/   install-edge.ps1, uninstall-edge.ps1, edge-config.json, device-runtime.ps1, winusb-bind.ps1,
+             spire-agent.ps1, edgecore-spire.ps1
 k8s/         edgeapp, ovms, ovms-accel, ovms-gpu, cam (camsim + camgrab), cam-naiwo, cam-usb, cam-usb-shim
 ovms/        start.ps1 (device selection, GPU/NPU fallback)
 cam/         sim/ (GigE Vision simulator), grab/ (Aravis → OVMS), usb/ (libusb and WinUSB probes), build and fetch scripts
 libusb-container/  libusb change for a container with one device class (apply.py, build.sh, patch)
+spire/       TPM node identity: devid/ (DevID provisioning, Go), kubeedge-subject/ (SPIRE server plugin, Go),
+             server/ (server.conf), helper/ (spiffe-helper build), tlscheck/ (client-certificate probe, Go)
 gpu-plugin/  device plugin (Go): GPU, NPU, USB3 Vision cameras
 device-shim/ shim wrapper that gives a container several device classes (Go); USB variant B
 app/         edgeapp
@@ -561,6 +713,7 @@ naiwo/       physical node: dual-boot LTSC install, GPU usage check, container d
 ## License
 
 MIT, see [LICENSE](LICENSE). It covers the scripts, manifests and code in this repository, not the
-third-party software they download or build on (Windows, containerd, KubeEdge, OpenVINO Model Server, Aravis, libusb).
+third-party software they download or build on (Windows, containerd, KubeEdge, OpenVINO Model Server, Aravis, libusb,
+SPIRE, spiffe-helper).
 Exception: `libusb-container/apply.py` and `container-single-class.patch` modify libusb and are under
 libusb's licence, LGPL-2.1-or-later.
