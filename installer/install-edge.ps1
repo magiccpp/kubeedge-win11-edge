@@ -145,6 +145,26 @@ if ((Get-Service containerd).Status -ne 'Running') { Start-Service containerd; S
 (Native "$cd\nerdctl.exe" @('--version'))
 Select-String -Path "$cd\config.toml" -Pattern 'sandbox_image|default_runtime_name' | ForEach-Object { $_.Line.Trim() }
 
+# ---------------------------------------------------------------- TPM node identity (SPIRE + Ghostunnel), optional
+# Before EdgeCore: the join itself (CA, token, node certificate) already goes through the tunnel, so a
+# join token is of no use to a machine whose TPM is not registered.
+$joinAddr = $cfg.cloud.server
+if ($cfg.spire.enabled) {
+    Step 'TPM node identity: SPIRE agent and Ghostunnel'
+    $src = if ($cfg.spire.source) { $cfg.spire.source } else { Join-Path $payload 'spire' }
+    if (-not (Test-Path "$src\devid\devid.crt.pem")) { throw "no DevID certificate in $src\devid: provision this machine first (README, 'TPM node identity'), then run this script again" }
+    $gw = if ($cfg.spire.serverAddress) { $cfg.spire.serverAddress } else { $cfg.cloud.server }
+    $sp = @{ ServerAddress = $gw; Source = $src }
+    if ($cfg.spire.serverPort)  { $sp.ServerPort = $cfg.spire.serverPort }
+    if ($cfg.spire.trustDomain) { $sp.TrustDomain = $cfg.spire.trustDomain }
+    & (Join-Path $PSScriptRoot 'spire-agent.ps1') @sp | Select-Object -Last 4
+    & (Join-Path $PSScriptRoot 'ghostunnel.ps1') -Gateway $gw -Source $src
+    if (-not (Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort 10002 -ErrorAction SilentlyContinue)) {
+        throw "Ghostunnel has no certificate yet: is the node registered (nuc2/spire-node.sh $($cfg.node.name))? See C:\var\log\spire\agent.log"
+    }
+    $joinAddr = '127.0.0.1'
+}
+
 # ---------------------------------------------------------------- EdgeCore
 Step "KubeEdge EdgeCore $ke"
 if (-not (Get-Service edgecore -ErrorAction SilentlyContinue)) {
@@ -154,7 +174,7 @@ if (-not (Get-Service edgecore -ErrorAction SilentlyContinue)) {
     Copy-Item "$bin\keadm.exe" "$cd\keadm.exe" -Force
     # keadm refuses to run when its management directory is not empty
     if ((Test-Path C:\etc\kubeedge) -and (Get-ChildItem C:\etc\kubeedge -Force)) { throw 'C:\etc\kubeedge is not empty; run uninstall-edge.ps1 first' }
-    $a = @('join', "--cloudcore-ipport=$($cfg.cloud.server):$wsPort", "--edgenode-name=$($cfg.node.name)",
+    $a = @('join', "--cloudcore-ipport=${joinAddr}:$wsPort", "--edgenode-name=$($cfg.node.name)",
            "--kubeedge-version=$ke", "--token=$token", '--remote-runtime-endpoint=npipe://./pipe/containerd-containerd',
            "--tarballpath=$payload")
     if ($cfg.node.labels) { $a += "--labels=$($cfg.node.labels)" }
@@ -187,30 +207,18 @@ if (-not (Get-Service edgecore -ErrorAction SilentlyContinue)) {
 } else { 'service already present, skipped' }
 
 # ---------------------------------------------------------------- key material
-# keadm leaves the node key and the configuration (join token) readable by every local user
-Step 'access rights: C:\etc\kubeedge\certs and config for SYSTEM and Administrators only'
-foreach ($d in 'C:\etc\kubeedge\certs', 'C:\etc\kubeedge\config') {
-    if (Test-Path $d) {
-        icacls $d /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'BUILTIN\Administrators:(OI)(CI)F' /Q | Out-Null
-        icacls "$d\*" /reset /T /Q | Out-Null
-    }
-}
+# keadm leaves the node key and the configuration readable by every local user, and creates its
+# directories with the rights of C:\, where every user may change files (CA file, edgecore.exe)
+Step 'access rights: C:\etc\kubeedge for SYSTEM and Administrators only, C:\usr\local\bin read-only for users'
+Remove-Item C:\etc\kubeedge\bootstrap-edgecore.conf -Force -ErrorAction SilentlyContinue      # join token left by keadm
+icacls C:\etc\kubeedge /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'BUILTIN\Administrators:(OI)(CI)F' /Q | Out-Null
+icacls C:\usr\local\bin /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'BUILTIN\Administrators:(OI)(CI)F' 'BUILTIN\Users:(OI)(CI)RX' /Q | Out-Null
+foreach ($d in 'C:\etc\kubeedge', 'C:\usr\local\bin') { icacls "$d\*" /reset /T /Q | Out-Null }
 
-# ---------------------------------------------------------------- TPM node identity (SPIRE), optional
-if ($cfg.spire.enabled) {
-    Step 'TPM node identity (SPIRE)'
-    $src = if ($cfg.spire.source) { $cfg.spire.source } else { Join-Path $payload 'spire' }
-    if (-not (Test-Path "$src\devid\devid.crt.pem")) {
-        Write-Warning "no DevID certificate in $src\devid: provision this machine first (README, 'TPM node identity'), then run this script again"
-    } else {
-        $sp = @{ ServerAddress = $(if ($cfg.spire.serverAddress) { $cfg.spire.serverAddress } else { $cfg.cloud.server }); Source = $src; Helper = $true }
-        if ($cfg.spire.serverPort)  { $sp.ServerPort = $cfg.spire.serverPort }
-        if ($cfg.spire.trustDomain) { $sp.TrustDomain = $cfg.spire.trustDomain }
-        & (Join-Path $PSScriptRoot 'spire-agent.ps1') @sp | Select-Object -Last 8
-        for ($i = 0; $i -lt 12 -and -not (Test-Path 'C:\etc\kubeedge\spire\server.key'); $i++) { Start-Sleep 5 }
-        if (Test-Path 'C:\etc\kubeedge\spire\server.key') { & (Join-Path $PSScriptRoot 'edgecore-spire.ps1') -Enable }
-        else { Write-Warning "no certificate from SPIRE yet (is the node registered? nuc2/spire-node.sh $($cfg.node.name)); EdgeCore keeps its token-issued certificate. Run edgecore-spire.ps1 -Enable when C:\etc\kubeedge\spire\server.crt exists." }
-    }
+# ---------------------------------------------------------------- a node that had already joined directly
+if ($cfg.spire.enabled -and -not (Select-String -Path C:\etc\kubeedge\config\edgecore.yaml -Pattern '127\.0\.0\.1:10000\b' -Quiet)) {
+    Step 'EdgeCore: connect through the tunnel'
+    & (Join-Path $PSScriptRoot 'edgecore-tunnel.ps1') -Enable
 }
 
 # ---------------------------------------------------------------- device plugin (GPU / NPU)
@@ -235,6 +243,6 @@ if ($cfg.devicePlugin.enabled) {
 Step 'result'
 Get-Service containerd, edgecore | Format-Table Name, Status, StartType -AutoSize | Out-String
 "node name : $($cfg.node.name)"
-"cloud     : $($cfg.cloud.server):$wsPort"
+"cloud     : $($cfg.cloud.server):$wsPort$(if ($cfg.spire.enabled) { ' through Ghostunnel (127.0.0.1)' })"
 "logs      : C:\var\log\kubeedge\edgecore.log, C:\var\log\containerd\containerd.log"
 "check     : kubectl get node $($cfg.node.name)   (on the cloud side)"

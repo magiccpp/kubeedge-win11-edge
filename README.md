@@ -8,7 +8,8 @@ everything on the edge running as **process-isolated Windows containers** (Serve
 - **Workloads:** OpenVINO Model Server (native Windows build), a GigE Vision camera simulator,
   an Aravis grabber that sends frames to OVMS, and a small HTTP test app
 - **GPU:** a device plugin that gives containers the node's GPU; OVMS inference on an Intel iGPU is verified
-- **Identity (optional):** the node certificate comes from SPIRE after TPM 2.0 attestation instead of a shared join token
+- **Identity (optional):** nodes reach CloudCore only through a Ghostunnel mTLS tunnel, with certificates that
+  SPIRE gives to machines attested by their TPM 2.0
 
 It documents what had to be done, the problems that are not in any manual, and measured numbers for
 upgrade, offline operation (no control-plane access), stability, CPU and RAM.
@@ -155,10 +156,10 @@ the code; the steps were not run one by one as a standard user.
 - `installer/device-runtime.ps1` (only for USB variant B: containerd runtime handler for several device
   classes; restarts containerd and EdgeCore) and `installer/winusb-bind.ps1` (driver package, certificates in the
   machine's Root and TrustedPublisher stores).
-- TPM node identity: `devid.exe` (the TPM is only open to administrators), `installer/spire-agent.ps1`
-  (service, task as SYSTEM, files in `C:\Program Files\spire`) and `installer/edgecore-spire.ps1`
-  (EdgeCore configuration, restart, reload task). On the cloud side no root is needed: the SPIRE
-  server is a container, but its operator reads the KubeEdge CA key.
+- TPM node identity: `devid.exe` (the TPM is only open to administrators), `installer/spire-agent.ps1`,
+  `ghostunnel.ps1` (services as SYSTEM, files in `C:\Program Files\spire`) and `edgecore-tunnel.ps1`
+  (EdgeCore configuration, access rights, restart). On the cloud side everything runs in containers, but
+  the agent needs `/dev/tpmrm0` and `ke-port-guard.sh` changes the host's packet filter (`NET_ADMIN`).
 - The node tuning under `naiwo/`: P-core pinning and monitoring (scheduled tasks as SYSTEM),
   power settings (`powercfg`).
 - `uninstall-edge.ps1`.
@@ -507,6 +508,13 @@ sees it. The grabber therefore exits after `CAM_EXIT_AFTER` seconds without a ca
 manifests) and the kubelet restarts the container: measured, camera found 5 s after the exit. After
 repeated failures the kubelet's restart back-off applies (up to 5 minutes).
 
+**Warm reboot of the node (2026-12-22): the camera did not come back.** It streamed until the reboot;
+afterwards Windows showed `Unknown USB Device (Set Address Failed)` on its port, below the level of
+containers and WinUSB. Restarting, removing and disabling that device, cycling the port
+(`naiwo/usb-reenum.ps1`, `usb-cycleport.ps1`) and a second reboot did not help, so the camera has to
+lose power (unplug and replug). Seen in the one reboot with the camera attached that was checked;
+the root cause is not known. `naiwo/usb-enum.ps1` shows the state.
+
 One exception was seen: when the WinUSB driver was bound while a variant B pod was already running
 (same device node, new driver), that pod could open the camera about 20 s later.
 
@@ -535,7 +543,7 @@ starts. Its log shows `camera: Basler acA2500-14uc at … (USB3 Vision, BayerGB8
 the libusb view when no camera is found. `naiwo/usbstate.ps1` shows what the running container really
 got (handler, devices in the spec, last shim and plugin activity).
 
-## TPM node identity with SPIRE (verified on the physical node)
+## TPM node identity with SPIRE and Ghostunnel (verified on the physical node)
 
 **The problem.** A KubeEdge node proves who it is with a certificate and a key in two files. It gets
 them by showing a join token that every node shares, the certificate is valid for a year, and `keadm`
@@ -543,50 +551,63 @@ leaves the key readable by every local user (`BUILTIN\Users`). Whoever copies `C
 node for a year, and KubeEdge has no revocation. EdgeCore v1.23.1 has no TPM or PKCS#11 support: it
 loads the key with `tls.LoadX509KeyPair` in three places.
 
-**The solution, without patching KubeEdge.** [SPIRE](https://spiffe.io) issues the node certificate,
-and only to a machine that proves, with its TPM 2.0, that it is the machine it claims to be. EdgeCore
-keeps reading two files; they now hold a certificate that lives for 24 hours and can only be renewed
-through the TPM.
+**The solution, without patching KubeEdge.** CloudCore is no longer reachable from the network. The
+only way in is a [Ghostunnel](https://github.com/ghostunnel/ghostunnel) gateway that demands mutual TLS
+with a certificate from [SPIRE](https://spiffe.io), and SPIRE gives that certificate only to a machine
+that proves with its TPM 2.0 that it is the machine it claims to be. EdgeCore talks to a Ghostunnel on
+`127.0.0.1`; its ordinary KubeEdge TLS session runs unchanged inside the tunnel.
 
 ```
- Linux host                                        Windows edge node
- ┌─────────────────────────────────────┐          ┌──────────────────────────────────────────────┐
- │ KubeEdge CA (secret casecret)       │          │ TPM 2.0: EK (maker's certificate),           │
- │   └─signs─► SPIRE server CA (30 d)  │          │          DevID key (cannot leave the TPM)    │
- │ SPIRE server :18081                 │ ◄──────► │ spire-agent (service)  node attestation      │
- │   tpm_devid: DevID CA + maker's CAs │ tpm_devid│   └─► spiffe-helper (task, SYSTEM)           │
- │   kubeedge-subject plugin (CN)      │          │         writes C:\etc\kubeedge\spire\        │
- │ CloudHub :10000/:10004  ◄───────────┼──────────┤ EdgeCore   server.crt + server.key (24 h)    │
- │   trusts the KubeEdge CA, unchanged │   mTLS   │ edgecore-cert-reload (task, every 5 min)     │
- └─────────────────────────────────────┘          └──────────────────────────────────────────────┘
+ Windows edge node                                       Linux host
+ ┌──────────────────────────────────────┐               ┌───────────────────────────────────────────┐
+ │ EdgeCore ─► 127.0.0.1:10000/2/4      │               │  ke-port-guard: 10000-10004 closed to LAN │
+ │              │                       │     mTLS      │                                           │
+ │   ghostunnel-10000/10002/10004 ──────┼───────────────┼─► ghostunnel :11000/2/4 ─► CloudCore      │
+ │              ▲ named pipe            │ SPIFFE IDs on │        ▲ unix socket       :10000/2/4     │
+ │   spire-agent (service)              │  both sides   │   spire-agent ──► TPM 2.0 of this host    │
+ │              │        ◄──────────────┼───────────────┼─► spire-server :18081                     │
+ │   TPM 2.0: DevID key (cannot leave)  │  attestation  │        own root CA, DevID CA, maker's CAs │
+ └──────────────────────────────────────┘               └───────────────────────────────────────────┘
 ```
+
+| | Node → gateway | Gateway → node |
+|---|---|---|
+| Identity shown | `spiffe://kubeedge.lab/kubeedge/node/<name>` | `spiffe://kubeedge.lab/ghostunnel/cloudcore` |
+| Checked by | `--allow-uri spiffe://kubeedge.lab/kubeedge/node/*` | `--verify-uri` with exactly that ID |
+| Certificate | 1 hour, renewed at half time, key in memory only | the same |
+| Who can fetch it | `ghostunnel.exe` in `C:\Program Files\spire\bin`, running as SYSTEM, on the attested machine | uid 18300 on the attested host |
 
 SPIRE was chosen over Keylime: Keylime's agent is Linux-only (IMA, Linux tools) and it monitors boot
-and runtime integrity; it does not hand out the certificate EdgeCore needs.
+and runtime integrity; it does not hand out certificates for a connection.
 
 ### What had to be solved
 
 | Finding | Consequence |
 |---|---|
-| CloudHub accepts any client certificate that chains to the KubeEdge CA, and that CA has no path-length limit | The SPIRE server's CA is signed by the KubeEdge CA (`UpstreamAuthority "disk"`). CloudCore is not touched. EdgeCore sends the chain (leaf + SPIRE CA) from `server.crt`. |
-| EdgeCore refuses a certificate whose CN is not `system:node:<node name>`; then it falls back to the token and panics when there is none | SPIRE's default subject is `O=SPIRE`. A small CredentialComposer plugin (`spire/kubeedge-subject`) sets `O=system:nodes, CN=system:node:<name>` for SPIFFE IDs `/kubeedge/node/<name>`. |
-| EdgeCore would rotate the certificate itself (`rotateCertificates: true`) | Switched off; the token is removed from `edgecore.yaml`. |
-| EdgeCore's main channel reads the files at every reconnect, but the stream tunnel (`kubectl logs`/`exec`) loads the certificate once at start. Measured: after the start-up certificate expired and the tunnel connection dropped, it kept failing with `tls: expired certificate`, while the main channel reconnected by itself | A task restarts the `edgecore` service when the certificate file is newer than the process (containers keep running). The lifetime must be well above 10 minutes, twice the 5-minute check. |
-| `Restart-Service edgecore` starts the new process before the old one has let go: that start dies, and Windows restarts the service 10–60 s later | The scripts stop, wait for the process to exit, then start: one clean start. |
-| SPIRE has no DevID provisioning tool, and the existing one (HPE) is for Linux | `spire/devid`: one Go program for both sides, through Windows TBS on the node. |
-| The EK certificate of Intel PTT has no download link for its issuer | The issuer chain is in the registry (`naiwo/ek-chain.ps1`); the upper CAs and the root come from Intel (`tsci.intel.com`). `spire-server.sh` only trusts certificates that verify up to the Intel OnDie root. |
-| spiffe-helper is published for Linux only | Cross-compiled (`spire/helper/build.sh`); daemon mode works on Windows, its reload signal does not (hence the task above). |
+| A first version had SPIRE write the node certificate to EdgeCore's files. The key was still a file, and the stream tunnel loads it once at start, so every renewal needed an EdgeCore restart | Ghostunnel takes the certificate over the Workload API and swaps it in memory. No key file, no restart, no helper process |
+| CloudHub signs a certificate for anybody with a join token. If SPIRE's CA were below the KubeEdge CA, the gateway would trust that CA too, and only the fact that CloudHub drops URI names from requests would keep such a certificate out | SPIRE has its own root CA (`spire-root.crt`). The SPIRE server does not need the KubeEdge CA key |
+| EdgeHub verifies CloudCore's certificate against the address it dials, and that is now `127.0.0.1` | `nuc2/cloudcore-san.sh` adds `127.0.0.1` to `advertiseAddress` and has CloudCore sign a new server certificate (same CA, other addresses kept) |
+| EdgeCore's stream tunnel does not verify the server at all (`InsecureSkipVerify: true` in `edgestream.go`) | Ghostunnel does: it only connects to the gateway's SPIFFE ID |
+| Docker publishes CloudCore's ports on IPv6 through `docker-proxy`, so inside minikube such a client looks local. Measured: all four ports were open over the host's IPv6 address | `nuc2/ke-port-guard.sh` drops them on the host, for both protocols, in an nftables table of its own |
+| The SPIRE agent caches the CA bundle in its data directory, and the cache wins over `trust_bundle_path` | `spire-agent.ps1` empties the directory at every install or update |
+| `keadm` leaves the join token in `C:\etc\kubeedge\bootstrap-edgecore.conf` (EdgeCore prefers it to `edgecore.yaml`), and `C:\etc\kubeedge` and `C:\usr\local\bin\edgecore.exe` were writable for every local user | The scripts delete the file, close `C:\etc\kubeedge` to everybody but SYSTEM and Administrators, and make the program directory read-only for users |
+| SPIRE has no DevID provisioning tool, and the existing one (HPE) is for Linux | `spire/devid`: one Go program for both sides, through Windows TBS or `/dev/tpmrm0`. Linux' resource manager holds three loaded objects per connection, Windows more |
+| The EK certificate of Intel PTT has no download link for its issuer | The issuer chain is in the TPM (`devid ek-chain`; on Windows in the registry, `naiwo/ek-chain.ps1`); the upper CAs and the root come from Intel (`tsci.intel.com`). `spire-server.sh` only trusts certificates that verify up to the Intel OnDie root |
+| Windows leaves a service that stops itself with an error stopped; the SPIRE agent does that when its identity has expired and the server cannot be reached | Failure flag and restart actions for `spire-agent` and the three Ghostunnel services |
 
 ### Setup
 
-Cloud side, once (`nuc2/`, `spire/`):
+Cloud side, once:
 
 ```bash
 bash spire/devid/build.sh              # devid (Linux) + devid.exe, in a Go container
-bash spire/kubeedge-subject/build.sh   # the subject plugin
-bash spire/helper/build.sh             # spiffe-helper.exe
-# first: naiwo/ek-chain.ps1 on the node, its endorsement-ca.pem (issuer chain of the EK) into spire/work/
-bash spire-server.sh                   # DevID CA, endorsement CAs, SPIRE server container on :18081
+# naiwo/ek-chain.ps1 on the node, its endorsement-ca.pem (issuer chain of the EK) into spire/work/
+bash spire-server.sh                   # root CA, DevID CA, endorsement CAs, SPIRE server on :18081
+bash tpm-enroll-local.sh nuc2          # DevID certificate for this host's own TPM
+bash spire-gateway.sh nuc2             # SPIRE agent of this host + Ghostunnel on :11000 :11002 :11004
+bash cloudcore-san.sh                  # 127.0.0.1 in CloudCore's certificate (restarts CloudCore)
+# when all nodes that have to use the tunnel do so:
+bash ke-port-guard.sh on               # CloudCore's own ports closed to the network (off / -s)
 ```
 
 Per machine, once, as administrator on the node and as the CA operator on the Linux host. The
@@ -599,79 +620,77 @@ node>  devid.exe request  -dir C:\ke\spire\devid         # DevID key + attestati
 ca>    devid challenge -dir enroll/naiwo-edge -inventory inventory.txt -endorsement-ca run/conf/endorsement-ca.pem
 node>  devid.exe activate -dir C:\ke\spire\devid         # only this TPM can solve challenge.json -> response.json
 ca>    devid issue    -dir enroll/naiwo-edge -ca ca      # devid.crt.pem, CN = node name, 2 years
-ca>    bash spire-node.sh naiwo-edge                     # who may get CN=system:node:naiwo-edge
+ca>    bash spire-node.sh naiwo-edge                     # that machine may get the node's SPIFFE ID
 ```
 
 `challenge` checks that the EK certificate chains to the manufacturer, that the EK is in the
 inventory, and that the DevID key was created in a TPM, cannot be exported and was certified by the
 attestation key; `issue` checks that the secret was decrypted, which only the TPM holding that EK can do.
 
-On the node (the join with the token happens first, as before; `edge-config.json` → `spire.enabled`
-does the next two steps from `install-edge.ps1`):
+On the node, with `spire-agent.exe`, `ghostunnel.exe` and `spire-root.crt` in `C:\ke\spire`:
 
 ```powershell
-.\spire-agent.ps1 -ServerAddress 192.168.4.51 -Helper    # agent service + helper task, files for SYSTEM/Administrators only
-.\edgecore-spire.ps1 -Enable                             # EdgeCore uses C:\etc\kubeedge\spire, no token, reload task
-.\edgecore-spire.ps1 -Disable                            # back to the saved configuration
+.\spire-agent.ps1 -ServerAddress 192.168.4.51      # agent service, attests with the TPM
+.\ghostunnel.ps1 -Gateway 192.168.4.51             # three services on 127.0.0.1:10000, 10002, 10004
+.\edgecore-tunnel.ps1 -Enable                      # EdgeCore: cloud address -> 127.0.0.1, token removed
+.\edgecore-tunnel.ps1 -Disable -Cloud 192.168.4.51 # back (needs ke-port-guard.sh off)
 ```
 
-The registration entry lets one process fetch the node certificate: the one running as
-`NT AUTHORITY\SYSTEM` from `C:\Program Files\spire\bin\spiffe-helper.exe`, on the machine whose DevID
-certificate carries that node name.
+`install-edge.ps1` does this by itself with `spire.enabled` in `edge-config.json`: agent and tunnel
+first, then `keadm join` through the tunnel. A stolen join token is then of no use to a machine whose
+TPM is not registered.
 
-### Results on naiwo-edge (Intel PTT firmware TPM 2.0, Windows 11 LTSC), 2026-12-22
+To remove a node: `spire-node.sh -d <node>` (its certificate ends within the hour), then restart the
+`ghostunnel-*` containers to cut the connections it still has open.
+
+### Results, 2026-12-22
+
+naiwo-edge: Intel PTT firmware TPM 2.0, Windows 11 LTSC. nuc2: Intel PTT (Core Ultra 7 155H), Linux.
 
 | Check | Result |
 |---|---|
-| TPM through Windows TBS (`devid.exe probe`) | Storage root key, EK from the standard RSA template, EK certificate in NV, endorsement policy session: all ok, with empty hierarchy passwords |
-| EK certificate chain | `CSME ADL PTT 01SVN` ← Kernel CA ← ROM CA ← ODCA issuing CA ← ODCA intermediate ← Intel OnDie root: `openssl verify` ok |
-| DevID provisioning | Certificate issued. The CA refused each of: EK not in the inventory, EK chain without the Intel CAs, another key in place of the DevID key, a wrong challenge response |
-| Node attestation | Agent `spiffe://kubeedge.lab/spire/agent/tpm_devid/4e4e13eb…`, about 6 s |
-| The same DevID files on another machine's TPM | Refused: `tpm2.Load failed … integrity check failed`; no agent created |
-| Node certificate | `O=system:nodes, CN=system:node:naiwo-edge`, SAN `spiffe://kubeedge.lab/kubeedge/node/naiwo-edge`, issued by `SPIRE kubeedge.lab` ← `KubeEdge` |
-| CloudHub ports 10000 and 10004 (`spire/tlscheck`) | SPIRE certificate accepted; self-signed certificate with the same name refused |
-| EdgeCore on the SPIRE certificate | Node `Ready`; no token in `edgecore.yaml`; key files readable by SYSTEM and Administrators only |
-| Certificate and key copied to another machine | Accepted by CloudHub while valid; refused 15 s after expiry (`tls: expired certificate`) |
-| Renewal, 15-minute lifetime, 36 minutes, sampled once a minute | `Ready` 40 of 40; `kubectl logs` 39 of 40 (the miss fell inside a restart); 5 renewals, each followed by one clean EdgeCore restart; the other containers: 0 restarts |
-| The same without the reload task (5-minute lifetime) | Main channel: reconnected by itself with the renewed file. Stream tunnel: failed with `tls: expired certificate` until EdgeCore was restarted |
-| Cut off from the cloud host for 21 minutes; node certificate (15 min) and agent identity (10 min) both expired | After the reconnect: agent attested again through the TPM after 34 s, new node certificate after 77 s, node `Ready` after 2 min 12 s, `kubectl logs` after 5 min. Nothing was done by hand after the reconnect |
-| Reboot of the node | Agent attested 7 s after EdgeCore started, node `Ready`, pods back; one EdgeCore restart by the reload task 4.5 min later (the certificate written at boot is newer than the process) |
+| EK certificate chains of both machines | Verify up to the Intel OnDie root |
+| DevID provisioning | Certificates issued. The CA refused each of: EK not in the inventory, EK chain without the Intel CAs, another key in place of the DevID key, a wrong challenge response |
+| Node attestation | Both agents `tpm_devid`; 8–9 s from the start of the agent on naiwo-edge |
+| naiwo-edge's DevID files on another machine's TPM | Refused: `tpm2.Load failed … integrity check failed`; no agent created |
+| EdgeCore through the tunnel | Node `Ready`, `kubectl logs` works, no token in `edgecore.yaml` |
+| Gateway: no certificate / self-signed with the node's name / same SPIRE CA but another SPIFFE ID | Refused, each of them; a certificate with a node's SPIFFE ID (control) accepted |
+| Gateway: the node's own KubeEdge certificate and key, valid until 2027-12 | Refused (`certificate contains no URI SAN`) |
+| Node: gateway with another SPIFFE ID than expected | Not connected (`invalid principal`) |
+| `ghostunnel.exe` started by an administrator instead of SYSTEM, from either directory | No identity from the agent (`PermissionDenied`) |
+| CloudCore's ports 10000, 10002–10004 from the network | IPv4 and IPv6: open before `ke-port-guard.sh on`, closed after; gateway ports open |
+| Renewal, 5-minute certificates, 8 minutes, sampled every 15 s | `kubectl logs` 32 of 32, `Ready` 31 of 32 (the first sample still belonged to the change of CA just before). EdgeCore and Ghostunnel not restarted, the same two connections open all the time, a new connection after the first certificate had expired works |
+| Join: EdgeCore without a certificate, with a token, through the tunnel | New certificate after 1 s, both channels connected to `127.0.0.1` |
+| SPIRE server stopped for 6.5 minutes, node certificate (5 min) expired | Open connections went on: `Ready`, `kubectl logs` ok. New connections: worked after 2 min, failed after expiry, worked again 3 min after the server's return |
+| Node cut off for 13 minutes; its certificate (5 min) and the agent's identity (10 min) both expired | Windows restarted the agent until the network was back. After that, untouched: attested 33 s, new tunnel connection 70 s, `kubectl logs` 1 min 51 s, `Ready` 2 min 21 s |
+| Reboot of the node, twice (1-hour certificates) | EdgeCore's main channel connected 11 s and 57 s after the services started (Ghostunnel waits for the agent, then EdgeCore's own retry interval counts); pods back |
+| Memory | Ghostunnel 3 × 22–36 MB and agent 48 MB on the node; gateway 3 × 8 MB, agent 18 MB, SPIRE server 30 MB |
 
-The 21-minute test first showed a fault, now fixed in `spire-agent.ps1`: the agent ends itself when its
-identity has expired and the server cannot be reached, and Windows leaves a service that stops with
-an error stopped unless the failure flag is set. The flag was set during that outage and the agent
-started once by hand while still cut off; Windows then restarted it four times until the server
-answered. A complete run with the flag set from the start was not repeated.
-
-Not tested: a renewal at the real 24-hour lifetime (only 5 and 15 minutes were run), the rotation of
-the SPIRE server's own CA (30 days), a SPIRE server outage, a second node, a TPM reset or firmware
-update, `install-edge.ps1` with `spire.enabled` on a fresh machine and the SPIRE part of
-`uninstall-edge.ps1` (both only syntax-checked; the two scripts they call were run several times).
+Not tested: a full day at the real lifetimes (1 h / 24 h), the renewal of the SPIRE server's own CA
+(30 days, below the 20-year root), a reboot of the Linux host, `spire-node.sh -d` on a live node, a
+second node in the tunnel, a TPM reset or firmware update, and `install-edge.ps1` with `spire.enabled`
+and `uninstall-edge.ps1` as a whole (syntax-checked; the scripts the installer calls were run one by one).
 
 ### Limits
 
-- **The TLS key is still a file.** It is readable by SYSTEM and Administrators only and is worthless
-  after 24 hours, but an administrator on the node can use it during that time. Keeping it in the TPM
-  needs a change in EdgeCore (a `crypto.Signer` in three places).
-- **The first join still uses the token.** `keadm join` needs it to write the configuration and start
-  EdgeCore; the switch to SPIRE comes after. A first start without any token was not built.
-- **The old certificate stays valid** at CloudHub until it expires (here 2027-12-13); KubeEdge cannot
-  revoke it. `edgecore-spire.ps1 -Enable` keeps it for `-Disable`. Delete
-  `C:\etc\kubeedge\certs\server.key` when the node runs well on SPIRE; after that, going back needs a
-  new join token.
-- **The KubeEdge CA key is read by the SPIRE server** (`spire/run/conf/secret`, mode 600). Anyone with
-  that key can make node certificates, with or without SPIRE; that was already true of the secret.
-- **One EdgeCore restart per renewal** (twice a day at 24 h). Containers keep running; the node
-  stays `Ready` in the measurements above. A longer lifetime means fewer restarts and a longer life for a stolen key.
+- **The tunnel is what protects CloudCore.** Without `ke-port-guard.sh` the old way in is open: a node
+  key and certificate copied from `C:\etc\kubeedge\certs` work at port 10000 for a year. The guard is
+  a container and its rules are gone between a reboot of the host and the start of Docker.
+- **The Linux host itself is trusted**, with its containers and local VMs: they still reach CloudCore
+  directly. The lab VM `win11-edge` does so on purpose (its TPM is emulated).
+- **An administrator on the node can use the node's identity** as long as the machine is attested, for
+  example by replacing `ghostunnel.exe`. The key cannot be taken along; the certificate ends in an hour.
+  Any local user can open the loopback ports, but then needs EdgeCore's key (SYSTEM and Administrators only).
+- **EdgeCore's own certificate** (inside the tunnel) is renewed by KubeEdge once a year; its stream
+  tunnel loads it at start only, so restart EdgeCore once after that renewal.
 - **Identity, not integrity.** Secure Boot is off on this node and nothing is measured: the TPM proves
   which machine it is, not what it runs. The node attestor has no PCR check.
 - **Firmware TPM.** A firmware update or a reset of the TPM in the BIOS can change the storage root:
   then the DevID key no longer loads and the machine has to be provisioned again. Not tested.
 - SPIRE's `tpm_devid` supports RSA keys only, the owner and endorsement hierarchies here have no
-  password, and the DevID key has no password either: a local administrator can use it through the
-  TPM (but not copy it).
-- SPIRE server: one container with SQLite and its keys on disk, no backup, no high availability. If
-  it is down longer than a certificate lifetime, nodes stay in the state described above until it returns.
+  password, and the DevID key has no password either.
+- SPIRE server and gateway: single containers on one host, SQLite and keys on disk, no backup. Open
+  connections survive a SPIRE outage; new ones fail once the one-hour certificate has expired.
 
 ## Monitoring and test scripts
 
@@ -685,9 +704,12 @@ update, `install-edge.ps1` with `spire.enabled` on a fresh machine and the SPIRE
 | `naiwo/gpu-usage.ps1` | On the host: which adapter `ovms.exe` uses (GPU memory and engine load per LUID), loaded OpenCL drivers |
 | `naiwo/cexec.ps1` + `incont-example.ps1` | Run a PowerShell script inside a running container (`crictl exec -EncodedCommand`) |
 | `nuc2/spire-server.sh`, `spire-node.sh` | SPIRE server container (also `cli …`), node registration, certificate lifetime, removal |
+| `nuc2/tpm-enroll-local.sh`, `spire-gateway.sh`, `cloudcore-san.sh`, `ke-port-guard.sh` | Cloud end of the tunnel: DevID for the host's TPM, agent + Ghostunnel (`-s`: state), CloudCore certificate, closing the direct ports |
 | `nuc2/spire-check.sh`, `spire-soak.sh`, `spire-watch.sh` | Node `Ready` and stream tunnel as the cloud sees them: once, every minute, or until a given time |
-| `nuc2/spire-neg-othertpm.sh` | Negative test: attestation with copied DevID files on the Linux host's own TPM |
-| `naiwo/svid-state.ps1`, `agent-tail.ps1`, `ec-events.ps1` | Node certificate and renewals; SPIRE agent state and recovery settings; EdgeCore starts and service events |
+| `nuc2/gateway-neg.sh`, `naiwo/tunnel-neg.ps1`, `nuc2/spire-neg-othertpm.sh` | Negative tests: who is refused by the gateway, by the SPIRE agent, and with DevID files on another TPM |
+| `naiwo/tunnel-state.ps1`, `direct-ports.ps1` | Services, connections and Ghostunnel events on the node; which cloud ports it can open |
+| `naiwo/join-via-tunnel.ps1` | Test: EdgeCore without a certificate joins with a token through the tunnel; restores the node afterwards |
+| `naiwo/agent-tail.ps1`, `ec-events.ps1`, `ec-grep.ps1` | SPIRE agent state and recovery settings; EdgeCore starts and service events; EdgeCore output by pattern |
 | `naiwo/fw-block.ps1` | Cuts the node off from chosen ports of the cloud host for a while |
 | `naiwo/ekcert.ps1`, `ek-chain.ps1`, `acl-check.ps1` | EK certificate and its issuer chain from the TPM; who may read the key files |
 
@@ -695,13 +717,13 @@ update, `install-edge.ps1` with `spire.enabled` on a fresh machine and the SPIRE
 
 ```
 installer/   install-edge.ps1, uninstall-edge.ps1, edge-config.json, device-runtime.ps1, winusb-bind.ps1,
-             spire-agent.ps1, edgecore-spire.ps1
+             spire-agent.ps1, ghostunnel.ps1, edgecore-tunnel.ps1
 k8s/         edgeapp, ovms, ovms-accel, ovms-gpu, cam (camsim + camgrab), cam-naiwo, cam-usb, cam-usb-shim
 ovms/        start.ps1 (device selection, GPU/NPU fallback)
 cam/         sim/ (GigE Vision simulator), grab/ (Aravis → OVMS), usb/ (libusb and WinUSB probes), build and fetch scripts
 libusb-container/  libusb change for a container with one device class (apply.py, build.sh, patch)
-spire/       TPM node identity: devid/ (DevID provisioning, Go), kubeedge-subject/ (SPIRE server plugin, Go),
-             server/ (server.conf), helper/ (spiffe-helper build), tlscheck/ (client-certificate probe, Go)
+spire/       TPM node identity: devid/ (DevID provisioning, Go), server/ (server.conf),
+             tlscheck/ (client-certificate probe, Go)
 gpu-plugin/  device plugin (Go): GPU, NPU, USB3 Vision cameras
 device-shim/ shim wrapper that gives a container several device classes (Go); USB variant B
 app/         edgeapp
@@ -714,6 +736,6 @@ naiwo/       physical node: dual-boot LTSC install, GPU usage check, container d
 
 MIT, see [LICENSE](LICENSE). It covers the scripts, manifests and code in this repository, not the
 third-party software they download or build on (Windows, containerd, KubeEdge, OpenVINO Model Server, Aravis, libusb,
-SPIRE, spiffe-helper).
+SPIRE, Ghostunnel).
 Exception: `libusb-container/apply.py` and `container-single-class.patch` modify libusb and are under
 libusb's licence, LGPL-2.1-or-later.

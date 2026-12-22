@@ -1,26 +1,22 @@
 #requires -RunAsAdministrator
 <#
-  SPIRE agent on a Windows edge node, attested by the node's TPM (tpm_devid), and a helper that keeps
-  EdgeCore's node certificate up to date from it.
+  SPIRE agent on a Windows edge node, attested by the node's TPM (tpm_devid). It gives Ghostunnel
+  (ghostunnel.ps1) its certificate over a named pipe; nothing is written to disk.
 
     spire-agent.ps1 -ServerAddress 192.168.4.51                 install / update and start the agent
-    spire-agent.ps1 -ServerAddress ... -Helper                  also install the certificate helper task
-    spire-agent.ps1 -Remove                                     remove agent, helper and files
+    spire-agent.ps1 -Remove                                     remove the agent and its files
 
   Before running: put into -Source (default C:\ke\spire)
     spire-agent.exe        from the SPIRE Windows release
-    spiffe-helper.exe      built with spire/helper/build.sh (only for -Helper)
     devid\devid.crt.pem, devid.priv.blob, devid.pub.blob   from spire/devid (provisioning)
+    spire-root.crt         root certificate of the SPIRE server (nuc2: ~/kubeedge/spire/ca)
   Installs to C:\Program Files\spire, readable by SYSTEM and Administrators only.
 #>
 param(
     [string]$ServerAddress,
     [int]$ServerPort = 18081,
     [string]$TrustDomain = 'kubeedge.lab',
-    [string]$TrustBundle = 'C:\etc\kubeedge\ca\rootCA.crt',
     [string]$Source = 'C:\ke\spire',
-    [string]$SvidDir = 'C:\etc\kubeedge\spire',
-    [switch]$Helper,
     [switch]$Remove
 )
 $ErrorActionPreference = 'Stop'
@@ -34,21 +30,18 @@ function Protect-Dir([string]$path) {
 }
 
 if ($Remove) {
-    if ((Get-Content C:\etc\kubeedge\config\edgecore.yaml -ErrorAction SilentlyContinue) -match 'kubeedge\\spire\\server') { throw 'EdgeCore still uses the SPIRE certificate: run edgecore-spire.ps1 -Disable first' }
-    Unregister-ScheduledTask -TaskName edgecore-cert-reload -Confirm:$false -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName spiffe-helper -Confirm:$false -ErrorAction SilentlyContinue
-    Get-Process spiffe-helper -ErrorAction SilentlyContinue | Stop-Process -Force
+    if (Get-Service ghostunnel-1000* -ErrorAction SilentlyContinue) { throw 'Ghostunnel still uses the agent: run ghostunnel.ps1 -Remove first' }
     if (Get-Service spire-agent -ErrorAction SilentlyContinue) {
         Stop-Service spire-agent -Force -ErrorAction SilentlyContinue
         sc.exe delete spire-agent | Out-Null
     }
     Start-Sleep 2
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
-    "removed (the DevID key blobs in $Source\devid and $SvidDir are left in place)"
+    "removed (the DevID key blobs in $Source\devid are left in place)"
     exit 0
 }
 if (-not $ServerAddress) { throw 'give -ServerAddress' }
-foreach ($f in 'spire-agent.exe', 'devid\devid.crt.pem', 'devid\devid.priv.blob', 'devid\devid.pub.blob') {
+foreach ($f in 'spire-agent.exe', 'spire-root.crt', 'devid\devid.crt.pem', 'devid\devid.priv.blob', 'devid\devid.pub.blob') {
     if (-not (Test-Path "$Source\$f")) { throw "missing $Source\$f" }
 }
 
@@ -59,8 +52,10 @@ if (Get-Service spire-agent -ErrorAction SilentlyContinue) {
 }
 New-Item -ItemType Directory -Force "$root\bin", "$root\conf", "$root\devid", "$root\data", $logs | Out-Null
 Protect-Dir $root
+Remove-Item "$root\data\*" -Recurse -Force -ErrorAction SilentlyContinue   # a cached CA bundle would win over spire-root.crt
 Copy-Item "$Source\spire-agent.exe" "$root\bin\" -Force
 Copy-Item "$Source\devid\devid.crt.pem", "$Source\devid\devid.priv.blob", "$Source\devid\devid.pub.blob" "$root\devid\" -Force
+Copy-Item "$Source\spire-root.crt" "$root\conf\spire-root.crt" -Force
 Protect-Dir "$Source\devid"      # the staging copy of the key blobs is not for other local users either
 $r = $root -replace '\\', '/'
 @"
@@ -71,7 +66,7 @@ agent {
     server_address = "$ServerAddress"
     server_port = "$ServerPort"
     trust_domain = "$TrustDomain"
-    trust_bundle_path = "$($TrustBundle -replace '\\','/')"
+    trust_bundle_path = "$r/conf/spire-root.crt"
 }
 
 plugins {
@@ -111,34 +106,3 @@ Start-Service spire-agent
 Start-Sleep 8
 "agent service: $((Get-Service spire-agent).Status)"
 Get-Content "$logs\agent.log" -Tail 6 -ErrorAction SilentlyContinue
-
-if ($Helper) {
-    if (-not (Test-Path "$Source\spiffe-helper.exe")) { throw "missing $Source\spiffe-helper.exe" }
-    Stop-ScheduledTask -TaskName spiffe-helper -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName spiffe-helper -Confirm:$false -ErrorAction SilentlyContinue
-    Get-Process spiffe-helper -ErrorAction SilentlyContinue | Stop-Process -Force
-    for ($i = 0; $i -lt 30 -and (Get-Process spiffe-helper -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
-    Start-Sleep 1
-    Copy-Item "$Source\spiffe-helper.exe" "$root\bin\" -Force
-    New-Item -ItemType Directory -Force $SvidDir | Out-Null
-    Protect-Dir $SvidDir
-    @"
-agent_address = "spire-agent\\public\\api"
-cert_dir = "$($SvidDir -replace '\\','/')"
-svid_file_name = "server.crt"
-svid_key_file_name = "server.key"
-svid_bundle_file_name = "bundle.crt"
-add_intermediates_to_bundle = false
-daemon_mode = true
-"@ | Set-Content "$root\conf\helper.conf" -Encoding ascii
-    Protect-Dir $root
-    $act = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"`"$root\bin\spiffe-helper.exe`" -config `"$root\conf\helper.conf`" >> $logs\helper.log 2>&1`""
-    $trg = New-ScheduledTaskTrigger -AtStartup
-    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
-    Register-ScheduledTask -TaskName spiffe-helper -Action $act -Trigger $trg -Settings $set -User SYSTEM -RunLevel Highest -Force | Out-Null
-    Start-ScheduledTask spiffe-helper
-    Start-Sleep 8
-    "helper task: $((Get-ScheduledTask spiffe-helper).State)"
-    Get-Content "$logs\helper.log" -Tail 6 -ErrorAction SilentlyContinue
-    Get-ChildItem $SvidDir | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
-}

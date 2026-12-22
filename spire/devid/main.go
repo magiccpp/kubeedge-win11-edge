@@ -9,6 +9,7 @@
 //	devid probe                          what the TPM allows, EK certificate, EK hash
 //	devid request  -dir D                creates DevID key + attestation key, writes D/request.json
 //	devid activate -dir D                solves D/challenge.json, writes D/response.json
+//	devid ek-chain -out F                manufacturer CA certificates stored in the TPM, as PEM
 //
 // On the CA host:
 //
@@ -83,7 +84,7 @@ type caState struct {
 
 func main() {
 	if len(os.Args) < 2 {
-		fail("usage: devid probe|request|activate|ca-init|challenge|issue [flags]")
+		fail("usage: devid probe|request|activate|ek-chain|ca-init|challenge|issue [flags]")
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	dir := fs.String("dir", ".", "working directory for request/challenge/response and key blobs")
@@ -92,6 +93,7 @@ func main() {
 	ekCA := fs.String("endorsement-ca", "endorsement-ca.pem", "manufacturer CA certificate(s) for the EK certificate")
 	ownerPw := fs.String("owner-password", "", "TPM owner hierarchy password")
 	ekPw := fs.String("endorsement-password", "", "TPM endorsement hierarchy password")
+	out := fs.String("out", "endorsement-ca.pem", "output file of ek-chain")
 	days := fs.Int("days", 730, "validity of the DevID certificate")
 	_ = fs.Parse(os.Args[2:])
 
@@ -103,6 +105,8 @@ func main() {
 		err = nodeRequest(*dir, *ownerPw, *ekPw)
 	case "activate":
 		err = nodeActivate(*dir, *ownerPw, *ekPw)
+	case "ek-chain":
+		err = ekChain(*out, *ownerPw, *ekPw)
 	case "ca-init":
 		err = caInit(*caDir)
 	case "challenge":
@@ -197,6 +201,43 @@ func (t *tpmCtx) ekCert() ([]byte, error) {
 		return nil, fmt.Errorf("EK certificate is not DER: %w", err)
 	}
 	return v.FullBytes, nil
+}
+
+// ekChain writes the CA certificates the manufacturer put next to the EK certificate (TCG EK Credential
+// Profile: concatenated DER from NV index 0x01c00100 on). On Windows naiwo/ek-chain.ps1 does the same
+// from the registry. The certificates are public; whether they are trusted is decided on the server.
+func ekChain(out, ownerPw, ekPw string) error {
+	t, err := open(ownerPw, ekPw)
+	if err != nil {
+		return err
+	}
+	defer t.rw.Close()
+	var der, pemOut []byte
+	for i := tpmutil.Handle(0x01c00100); i <= 0x01c001ff; i++ {
+		b, err := tpm2.NVRead(t.rw, i)
+		if err != nil {
+			break
+		}
+		der = append(der, b...)
+	}
+	for len(der) > 0 {
+		var v asn1.RawValue
+		rest, err := asn1.Unmarshal(der, &v)
+		if err != nil {
+			break // padding after the last certificate
+		}
+		der = rest
+		c, err := x509.ParseCertificate(v.FullBytes)
+		if err != nil {
+			continue
+		}
+		fmt.Printf("%s  <-  %s  until %s\n", c.Subject, c.Issuer, c.NotAfter.Format("2006-01-02"))
+		pemOut = append(pemOut, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	if len(pemOut) == 0 {
+		return errors.New("no CA certificates in the TPM (NV index 0x01c00100)")
+	}
+	return os.WriteFile(out, pemOut, 0o644)
 }
 
 func ekHash(ekPubEncoded []byte) (string, error) {
@@ -300,6 +341,13 @@ func nodeRequest(dir, ownerPw, ekPw string) error {
 		return err
 	}
 	defer t.rw.Close()
+	// the EK first and flushed at once: Linux' resource manager (/dev/tpmrm0) holds three loaded
+	// objects per connection, and the storage key, DevID key and attestation key fill those
+	ek, ekPub, err := t.ek()
+	if err != nil {
+		return err
+	}
+	t.flush(ek)
 	srk, err := t.srk()
 	if err != nil {
 		return err
@@ -337,11 +385,6 @@ func nodeRequest(dir, ownerPw, ekPw string) error {
 	if err != nil {
 		return fmt.Errorf("certify DevID key with the attestation key: %w", err)
 	}
-	ek, ekPub, err := t.ek()
-	if err != nil {
-		return err
-	}
-	defer t.flush(ek)
 	cert, err := t.ekCert()
 	if err != nil {
 		return err

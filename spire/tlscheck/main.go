@@ -63,7 +63,13 @@ func main() {
 				if err != nil {
 					return err
 				}
-				_, err = c.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+				inter := x509.NewCertPool()
+				for _, r := range raw[1:] { // the gateway's certificate comes with the SPIRE intermediate
+					if ic, err := x509.ParseCertificate(r); err == nil {
+						inter.AddCert(ic)
+					}
+				}
+				_, err = c.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
 				return err
 			}})
 	if err != nil {

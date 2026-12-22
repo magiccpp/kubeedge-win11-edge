@@ -11,7 +11,7 @@ agent {
     server_address = "192.168.4.51"
     server_port = "18081"
     trust_domain = "kubeedge.lab"
-    trust_bundle_path = "/neg/kubeedge-ca.crt"
+    trust_bundle_path = "/neg/spire-root.crt"
 }
 plugins {
     NodeAttestor "tpm_devid" {
@@ -26,7 +26,7 @@ plugins {
     WorkloadAttestor "unix" { plugin_data {} }
 }
 C
-cp $S/run/conf/secret/kubeedge-ca.crt $D/kubeedge-ca.crt
+cp $S/ca/spire-root.crt $D/spire-root.crt
 echo "this host's TPM: $(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null) $(cat /sys/class/tpm/tpm0/device/description 2>/dev/null)"
 timeout 60 docker run --rm --name spire-neg --device /dev/tpmrm0 -v $D:/neg:ro ghcr.io/spiffe/spire-agent:1.17.0 -config /neg/agent.conf 2>&1 | grep -v "level=info" | cut -c1-400 | tail -6
 echo "exit: ${PIPESTATUS[0]}"

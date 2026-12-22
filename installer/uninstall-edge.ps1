@@ -59,10 +59,19 @@ if (Get-Service edgecore -ErrorAction SilentlyContinue) {
 }
 Get-Process edgecore -ErrorAction SilentlyContinue | Stop-Process -Force
 
-Step 'TPM node identity (SPIRE agent, helper, reload task)'
-Unregister-ScheduledTask -TaskName edgecore-cert-reload -Confirm:$false -ErrorAction SilentlyContinue
-Unregister-ScheduledTask -TaskName spiffe-helper -Confirm:$false -ErrorAction SilentlyContinue
-Get-Process spiffe-helper -ErrorAction SilentlyContinue | Stop-Process -Force
+Step 'TPM node identity (Ghostunnel, SPIRE agent)'
+$gt = 'C:\Program Files\spire\bin\ghostunnel.exe'
+foreach ($p in 10000, 10002, 10004) {
+    if (Get-Service "ghostunnel-$p" -ErrorAction SilentlyContinue) {
+        # no restart by the service manager, no waiting for open connections
+        sc.exe failureflag "ghostunnel-$p" 0 | Out-Null
+        sc.exe failure "ghostunnel-$p" reset= 0 actions= '""' | Out-Null
+        $id = (Get-CimInstance Win32_Service -Filter "Name='ghostunnel-$p'").ProcessId
+        if ($id) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue; Start-Sleep 1 }
+        & $gt service uninstall --service-name "ghostunnel-$p" | Out-Null
+        "ghostunnel-$p removed"
+    }
+}
 if (Get-Service spire-agent -ErrorAction SilentlyContinue) {
     Stop-Service spire-agent -Force -ErrorAction SilentlyContinue
     sc.exe delete spire-agent | Out-Null
