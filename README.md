@@ -5,6 +5,7 @@ everything on the edge running as **process-isolated Windows containers** (Serve
 
 - **Cloud:** minikube (Kubernetes 1.32) + KubeEdge CloudCore v1.23.1 on a Linux host
 - **Edge:** Windows 11 (build 26100) with containerd 1.7.36, nerdctl, crictl and EdgeCore v1.23.1
+- **[Components](#components):** what this repository adds, and what each part does
 - **Workloads:** OpenVINO Model Server (native Windows build), a GigE Vision camera simulator,
   an Aravis grabber that sends frames to OVMS, and a small HTTP test app
 - **GPU:** a device plugin that gives containers the node's GPU; OVMS inference on an Intel iGPU is verified
@@ -19,27 +20,80 @@ It documents what had to be done, the problems that are not in any manual, and m
 upgrade, offline operation (no control-plane access), stability, CPU and RAM.
 
 ```
- Linux host (192.168.4.51)                         Windows 11 edge node (win11-edge)
- ┌──────────────────────────────┐   websocket      ┌───────────────────────────────────────────┐
- │ minikube: K8s 1.32           │   :10000-10004   │ EdgeCore 1.23.1 ── containerd 1.7.36      │
- │   CloudCore 1.23.1           │ ◄──────────────► │   (runhcs-wcow-process, CNI nat)          │
- │ registry:2  :5005 (images)   │                  │                                           │
- │ crane (builds Windows images)│                  │  camsim ─GigE Vision─► camgrab ─REST─► ovms│
- └──────────────────────────────┘                  │  (gvsim)              (Aravis)    (hostPort│
-                                                   │                                    8000)  │
-                                                   └───────────────────────────────────────────┘
+ Linux host nuc2 (192.168.4.51)                       Windows 11 laptop naiwo-edge (192.168.4.180)
+ ┌────────────────────────────────────┐              ┌──────────────────────────────────────────────────┐
+ │ minikube: K8s 1.32                 │              │ EdgeCore 1.23.1 ───────► containerd 1.7.36       │
+ │   CloudCore 1.23.1                 │              │    │ 127.0.0.1           (process isolation)     │
+ │      ▲                             │     mTLS     │    ▼                                             │
+ │ Ghostunnel gateway :11000/2/4 ◄────┼──────────────┼─ Ghostunnel                                      │
+ │      ▲ certificates                │              │    ▲ certificates                                │
+ │ SPIRE agent ─► SPIRE server :18081 ◄──────────────┼─ SPIRE agent ─► TPM 2.0                          │
+ │      └─► TPM 2.0                   │ attestation  │                                                  │
+ │ registry:2 :5005 (images)          │              │ camsim ──GigE──► camgrab ──REST──► OVMS (iGPU)   │
+ │ crane (builds Windows images)      │              │ Basler ──USB3──► camgrab ──REST────┘             │
+ └────────────────────────────────────┘              └──────────────────────────────────────────────────┘
 ```
 
-In this lab the Windows 11 node is a KVM guest on the same Linux host; a physical Windows 11 PC works
-the same way (skip the VM section).
+The identity part (SPIRE, Ghostunnel, TPM) is optional: without it EdgeCore connects straight to
+CloudCore's ports 10000–10004.
+
+## Components
+
+What this repository adds to a standard KubeEdge installation. KubeEdge, containerd, SPIRE, Ghostunnel and
+OpenVINO Model Server are the published releases, unmodified; Aravis comes from MSYS2, with one DLL
+(libusb) replaced by the patched build below.
+
+### Node identity and tunnel
+
+Every node reaches CloudCore through mutual TLS, with a certificate that only a machine with the right
+TPM 2.0 can get. Details, setup and measurements: [TPM node identity](#tpm-node-identity-with-spire-and-ghostunnel-verified-on-the-physical-node).
+
+| Component | Runs on | What it does | Origin |
+|---|---|---|---|
+| **`devid`** (`spire/devid/`, Go) | Both, once per machine | Gives a machine its hardware identity: creates a key in the TPM that cannot leave it, checks the TPM against its maker's CA and an inventory, and issues the DevID certificate. SPIRE has no tool for this | Written here |
+| **SPIRE server** (`spire/server/`, `nuc2/spire-server.sh`) | Linux host, container `spire-server`, port 18081 | Decides who gets which identity: verifies the TPM proof of each machine and signs its certificates, with a root CA of its own | SPIRE 1.17.0, configured here |
+| **SPIRE agent** (`installer/spire-agent.ps1`, `nuc2/spire-gateway.sh`) | Edge node: service `spire-agent`. Linux host: container `spire-agent` | Proves the machine to the server with the TPM, then hands certificates to the local Ghostunnel and to no other program | SPIRE 1.17.0, configured here |
+| **Ghostunnel, node end** (`installer/ghostunnel.ps1`) | Edge node, services `ghostunnel-10000`, `-10002`, `-10004` | Listens on `127.0.0.1` for EdgeCore and carries the connection to the gateway over mTLS. Certificates (1 hour) and keys stay in memory | Ghostunnel 1.12.0, configured here |
+| **Ghostunnel, gateway** (`nuc2/spire-gateway.sh`) | Linux host, containers with the same names, ports 11000, 11002, 11004 | Lets in only certificates of registered nodes and passes the connection on to CloudCore | Ghostunnel 1.12.0, configured here |
+| **`ke-port-guard`** (`nuc2/ke-port-guard.sh`) | Linux host, container | Closes CloudCore's own ports to the network (IPv4 and IPv6), so the gateway is the only way in | Written here (nftables rules) |
+| **`edgecore-tunnel.ps1`** (`installer/`) | Edge node, run once | Points EdgeCore at `127.0.0.1`, removes the join token and closes its files to ordinary users | Written here |
+| **`cloudcore-san.sh`** (`nuc2/`) | Linux host, run once | Has CloudCore issue a server certificate that is also valid for `127.0.0.1` | Written here |
+| **`tlscheck`** (`spire/tlscheck/`, Go) | Test tool | Shows whether a TLS server accepts a given client certificate; used by the negative tests | Written here |
+
+The three ports are CloudHub's websocket (10000), its HTTPS port for joining and certificates (10002) and
+the stream tunnel for `kubectl logs`/`exec` (10004).
+
+### Devices in Windows containers
+
+| Component | Runs on | What it does | Origin |
+|---|---|---|---|
+| **`win-accel-device-plugin`** (`gpu-plugin/`, Go) | Edge node, scheduled task | Kubernetes device plugin: offers the node's GPU, NPU and USB3 Vision cameras to process-isolated containers (NPU untested) | Written here |
+| **Patched libusb** (`libusb-container/`) | In the camera container | Finds a USB camera when the container is given only one device class, which is all Kubernetes can pass on Windows | Patch written here, libusb 1.0.30 |
+| **`device-shim`** (`device-shim/`, Go) | Edge node, optional | The alternative to the patched libusb: a wrapper around containerd's shim that adds more device classes | Written here |
+| **`winusb-bind.ps1`** (`installer/`) | Edge node, once per camera model | Binds the camera to Microsoft's WinUSB driver | Written here |
+
+### Workloads
+
+| Component | Deployment on `naiwo-edge` | What it does | Origin |
+|---|---|---|---|
+| **`gvsim`** (`cam/sim/`, Python) | `camsim-naiwo` | Simulates a GigE Vision camera | Written here |
+| **`arv_infer`** (`cam/grab/`, Python) | `camgrab-naiwo` (simulated camera), `camgrab-usb` (Basler USB3) | Takes frames through Aravis, sends them to the model server and reports rates and latency | Written here |
+| **OVMS image** (`ovms/`) | `ovms-gpu` | OpenVINO Model Server in a Server Core container; `start.ps1` picks GPU, NPU or CPU | OVMS, start script written here |
+| **`edgeapp`** (`app/`, PowerShell) | `edgeapp` | Small HTTP service for upgrade, offline and load tests | Written here |
+
+### Installation
+
+`installer/install-edge.ps1` sets up an edge node from one JSON file (containerd, CNI, EdgeCore, device plugin
+and, with `spire.enabled`, the identity components); `uninstall-edge.ps1` removes it all again.
 
 ## Requirements
 
 | Where | What |
 |---|---|
-| Linux host | Docker, minikube v1.35, kubectl; for the VM also KVM/libvirt, `virt-install`, `swtpm`, OVMF, `xorriso` |
+| Linux host | Docker, minikube v1.35, kubectl; for the optional test VM also KVM/libvirt, `virt-install`, `swtpm`, OVMF, `xorriso` |
 | Edge node | **Windows 11 build 26100, fully patched** (the lab ran 26100.9457). Windows 10 22H2 cannot run Server Core in process isolation |
-| Network | Edge → host ports 10000–10004 (CloudCore) and 5005 (registry) |
+| Network | Edge → host port 5005 (registry), and 10000–10004 (CloudCore) or, with the tunnel, 11000, 11002, 11004 and 18081 |
+| TPM identity (optional) | TPM 2.0 with a manufacturer's certificate in both machines (tested: Intel PTT) |
 
 Replace `192.168.4.51` (the Linux host) everywhere with your own address.
 The scripts expect this repository's content under `~/kubeedge` on the Linux host
