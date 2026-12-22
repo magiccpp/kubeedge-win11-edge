@@ -1,4 +1,4 @@
-# Server Core (ltsc2025) test app on the Windows 11 edge node, process isolation.
+# Server Core (ltsc2025) test app on the Windows 11 edge node (naiwo-edge), process isolation.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,7 +19,7 @@ spec:
       # cannot be restarted after a node reboot without the control plane.
       automountServiceAccountToken: false
       nodeSelector:
-        kubernetes.io/hostname: win11-edge
+        kubernetes.io/hostname: naiwo-edge
       tolerations:   # stay on the edge node while it is cut off from the cloud
         - {key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute}
         - {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute}

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Makes the Ghostunnel gateway the only way from the network to CloudCore: drops TCP to CloudCore's own
-# ports (10000, 10002-10004, IPv4 and IPv6) unless it comes from this host, its containers or its
-# local VMs (libvirt: the lab node win11-edge, which has no hardware TPM and connects directly).
+# ports (10000, 10002-10004, IPv4 and IPv6) unless it comes from this host or its containers.
+# A node that has to connect directly (such as the lab VM win11-edge: add "virbr0" to the list below)
+# would get around the TPM check.
 # It has to sit on the host: inside minikube, IPv6 clients arrive through docker-proxy and look local.
 #   ke-port-guard.sh on | off | -s
 # Container with its own nftables table (inet ke_guard); no other rule of the host is touched, "off"
@@ -19,7 +20,7 @@ RUN apk add --no-cache nftables && printf '%s\n' \
  'table inet ke_guard {' \
  '  chain pre {' \
  '    type filter hook prerouting priority mangle; policy accept;' \
- '    iifname { "lo", "docker0", "virbr0", "br-*" } accept' \
+ '    iifname { "lo", "docker0", "br-*" } accept' \
  '    tcp dport { 10000, 10002, 10003, 10004 } counter drop' \
  '  }' \
  '}' > /guard.nft

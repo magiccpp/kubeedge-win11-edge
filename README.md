@@ -11,6 +11,10 @@ everything on the edge running as **process-isolated Windows containers** (Serve
 - **Identity (optional):** nodes reach CloudCore only through a Ghostunnel mTLS tunnel, with certificates that
   SPIRE gives to machines attested by their TPM 2.0
 
+**Nodes:** the work runs on the physical laptop `naiwo-edge`. The VM `win11-edge`, on which much of what
+follows was developed and measured, is out of use since 2026-12-22 (`nuc2/retire-win11-edge.sh`: shut down
+and cordoned, its deployments scaled to 0, disk kept).
+
 It documents what had to be done, the problems that are not in any manual, and measured numbers for
 upgrade, offline operation (no control-plane access), stability, CPU and RAM.
 
@@ -676,8 +680,7 @@ and `uninstall-edge.ps1` as a whole (syntax-checked; the scripts the installer c
 - **The tunnel is what protects CloudCore.** Without `ke-port-guard.sh` the old way in is open: a node
   key and certificate copied from `C:\etc\kubeedge\certs` work at port 10000 for a year. The guard is
   a container and its rules are gone between a reboot of the host and the start of Docker.
-- **The Linux host itself is trusted**, with its containers and local VMs: they still reach CloudCore
-  directly. The lab VM `win11-edge` does so on purpose (its TPM is emulated).
+- **The Linux host itself is trusted**, with its containers: they still reach CloudCore directly.
 - **An administrator on the node can use the node's identity** as long as the machine is attested, for
   example by replacing `ghostunnel.exe`. The key cannot be taken along; the certificate ends in an hour.
   Any local user can open the loopback ports, but then needs EdgeCore's key (SYSTEM and Administrators only).
@@ -705,6 +708,7 @@ and `uninstall-edge.ps1` as a whole (syntax-checked; the scripts the installer c
 | `naiwo/cexec.ps1` + `incont-example.ps1` | Run a PowerShell script inside a running container (`crictl exec -EncodedCommand`) |
 | `nuc2/spire-server.sh`, `spire-node.sh` | SPIRE server container (also `cli …`), node registration, certificate lifetime, removal |
 | `nuc2/tpm-enroll-local.sh`, `spire-gateway.sh`, `cloudcore-san.sh`, `ke-port-guard.sh` | Cloud end of the tunnel: DevID for the host's TPM, agent + Ghostunnel (`-s`: state), CloudCore certificate, closing the direct ports |
+| `nuc2/retire-win11-edge.sh` | Moves `edgeapp` to `naiwo-edge`, stops the other workloads of the VM and shuts it down |
 | `nuc2/spire-check.sh`, `spire-soak.sh`, `spire-watch.sh` | Node `Ready` and stream tunnel as the cloud sees them: once, every minute, or until a given time |
 | `nuc2/gateway-neg.sh`, `naiwo/tunnel-neg.ps1`, `nuc2/spire-neg-othertpm.sh` | Negative tests: who is refused by the gateway, by the SPIRE agent, and with DevID files on another TPM |
 | `naiwo/tunnel-state.ps1`, `direct-ports.ps1` | Services, connections and Ghostunnel events on the node; which cloud ports it can open |
