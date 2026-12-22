@@ -576,6 +576,33 @@ the root cause is not known. `naiwo/usb-enum.ps1` shows the state.
 One exception was seen: when the WinUSB driver was bound while a variant B pod was already running
 (same device node, new driver), that pod could open the camera about 20 s later.
 
+### Restart: "the new process cannot find the camera"
+
+Reproduced on `naiwo-edge` (2026-12-23) with `naiwo/usb-restart-test.ps1`, which ends a streaming process
+in different ways and at once starts a new one in the same container:
+
+| The old process | New process, changed libusb | New process, stock libusb |
+|---|---|---|
+| closes the camera and exits | OK, 5 of 5 | OK, 2 of 2 |
+| exits without closing (return from main, `os._exit`) | OK, 10 of 10 | OK, 4 of 4 |
+| is killed while streaming | OK, 5 of 5 | OK, 2 of 2 |
+| **is still alive**, streaming or idle with the camera open | **not found** until the old one is killed | **not found** until the old one is killed |
+
+In every OK case the new process had a frame within 1.7 s, without a retry. Windows releases the camera
+when the process is gone, however it ended. The failure needs an old process that is still running, and
+the message is misleading: `no USB3Vision camera found by discovery (devices seen: none)`, because Aravis
+has to open a device to list it. The Windows error tells the cases apart: `CreateFile` on the device path
+gives error 5 (access denied) while another process has the camera (`cam/usb/winusb_open.py`).
+
+Same question for Kubernetes operations on `camgrab-usb`, one run each: forced pod delete (camera back
+after 7 s), EdgeCore restart (stream not interrupted), killed containerd shim (8 s). None left a process
+behind. **Stopping EdgeCore does not stop its containers**: with the service stopped the grabber kept the
+camera and a second process could not find it.
+
+`naiwo/cam-holders.ps1` lists the processes on the node that have `winusb.dll` loaded and marks those
+that no containerd task owns (`-Kill` ends only these; that path has not been exercised). A GigE grabber
+is listed too, since it loads the same library.
+
 ### Which one
 
 Variant A is the smaller and more robust change for a cluster: nothing in containerd is touched, it
